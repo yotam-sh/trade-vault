@@ -112,6 +112,7 @@ PORTFOLIO_SNAPSHOT_SCHEMA = {
     'total_deposits': (float, True),
     'total_withdrawals': (float, True),
     'net_invested': (float, True),
+    # Legacy: cash is no longer tracked. Accepted so older databases/backups validate.
     'cash_balance': (float, False),
     'total_equity': (float, False),
     'num_positions': (int, True),

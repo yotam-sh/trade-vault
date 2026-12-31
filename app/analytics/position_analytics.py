@@ -11,8 +11,6 @@ from app.utils.data_enrichment import enrich_position_with_holding, display_name
 from app.utils.translation_service import (
     get_yfinance_mapping,
     ensure_yfinance_info_cached,
-    get_yfinance_history,
-    fetch_rich_info_from_yfinance,
 )
 from tinydb import Query
 
@@ -68,9 +66,9 @@ def get_positions_list():
 
 
 def get_top_positions_pnl():
-    """Return all positions ranked by total P&L (realized + unrealized).
+    """Return open positions ranked by total P&L (realized + unrealized).
 
-    Combines open unrealized P&L with closed realized P&L per holding.
+    Combines the open shares' unrealized P&L with what partial sales already realized.
     Returns list of {holding_id, name_he, name_en, total_pnl, cost_basis} sorted by total_pnl desc.
     """
     combined = {}  # holding_id -> {name_he, name_en, total_pnl, cost_basis}
@@ -90,13 +88,15 @@ def get_top_positions_pnl():
                 'cost_basis': pos.get('cost_basis', 0),
             }
 
-    # Add realized P&L from partial sells on still-open positions
-    for cp in get_closed_positions():
-        hid = cp.get('holding_id')
-        if hid is None or hid not in combined:
+    # Add what was already realized by selling part of a still-open position, and the
+    # cost of the shares sold, so the % covers the same shares as the P&L.
+    for sell in list_transactions(type_='sell'):
+        entry = combined.get(sell.get('holding_id'))
+        if entry is None:
             continue
-        combined[hid]['total_pnl'] += cp.get('total_pnl', 0) or 0
-        combined[hid]['cost_basis'] += cp.get('total_cost', 0) or 0
+        for d in sell.get('sell_lot_details') or []:
+            entry['total_pnl'] += d.get('realized_pnl') or 0
+            entry['cost_basis'] += (d.get('shares_sold') or 0) * (d.get('cost_basis_per_share') or 0)
 
     result = sorted(combined.values(), key=lambda x: x['total_pnl'], reverse=True)
     # Add pnl_pct
@@ -110,18 +110,19 @@ def get_top_positions_pnl():
 def get_position_drawer(holding_id, lang='he'):
     """Lightweight position payload for the Overview deep-dive drawer (no network).
 
-    Reuses get_overview() for the current value/day-change/P&L derivation (so the
+    Reuses the Overview payload for the current value/day-change/P&L derivation (so the
     drawer agrees with the dashboard), then adds open FIFO lots and our own daily
     price path. Returns None if the holding is unknown.
     """
-    from app.analytics.portfolio_analytics import get_overview, _display_name, _TYPE_META
+    from app.analytics import chart_cache
+    from app.analytics.portfolio_analytics import _display_name, _TYPE_META
     from app.daily_prices import get_price_history
 
     holding = get_holding(holding_id)
     if not holding:
         return None
 
-    ov = get_overview(lang) or {'holdings': []}
+    ov = chart_cache.overview(lang) or {'holdings': []}
     h = next((x for x in ov['holdings'] if x['holding_id'] == holding_id), None)
 
     qty = (h['quantity'] if h else 0) or 0
@@ -171,7 +172,9 @@ def get_position_drawer(holding_id, lang='he'):
 
 
 def get_position_data(holding_id):
-    """Return all data for an individual position page.
+    """Return our own data for an individual position page (no network).
+
+    Yahoo prices and company info come from ``app.analytics.position_market``.
 
     Returns None if the holding does not exist.
     """
@@ -220,34 +223,6 @@ def get_position_data(holding_id):
         (c for c in closed_positions if c['holding_id'] == holding_id), None
     )
 
-    # ── yfinance data ─────────────────────────────────────────────────────────
-    tase_id = holding.get('tase_id')
-    yfinance_symbol = get_yfinance_mapping(tase_id) or holding.get('ticker')
-
-    yfinance_info = None
-    price_history = None
-    hypothetical = None
-
-    if yfinance_symbol:
-        yfinance_info = ensure_yfinance_info_cached(holding)
-        price_history = get_yfinance_history(yfinance_symbol)
-
-        # For closed positions: compute "what if kept" hypothetical
-        if closed_summary and price_history:
-            last_price = price_history[-1]['close']
-            total_shares = closed_summary.get('total_shares', 0)
-            total_sell_amount = closed_summary.get('total_cost', 0) + closed_summary.get('total_pnl', 0)
-            hypothetical_value = round(last_price * total_shares, 2)
-            opportunity_cost = round(hypothetical_value - total_sell_amount, 2)
-            hypothetical = {
-                'current_price': last_price,
-                'hypothetical_value': hypothetical_value,
-                'opportunity_cost': opportunity_cost,
-                'opportunity_cost_pct': round(
-                    opportunity_cost / total_sell_amount * 100, 2
-                ) if total_sell_amount else 0,
-            }
-
     return {
         'holding': holding,
         'holding_id': holding_id,
@@ -257,10 +232,6 @@ def get_position_data(holding_id):
         'daily_prices': daily_prices,
         'open_lots': open_lots,
         'closed_summary': closed_summary,
-        'yfinance_symbol': yfinance_symbol,
-        'yfinance_info': yfinance_info,
-        'price_history': price_history,
-        'hypothetical': hypothetical,
     }
 
 

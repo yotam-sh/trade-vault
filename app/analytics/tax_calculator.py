@@ -56,9 +56,17 @@ def compute_yearly_tax():
 
 
 def compute_potential_tax():
-    """Potential tax on unrealized gains (open positions × 25%)."""
-    from app.analytics.portfolio_analytics import get_portfolio_value
-    portfolio = get_portfolio_value()
-    unrealized = (portfolio or {}).get('unrealized_pnl', 0) or 0
+    """Potential tax if every open position were sold now (unrealized gain × 25%).
+
+    Uses the open positions' own gain (value − cost basis). The portfolio's total return
+    also contains gains already realized, which were taxed when sold.
+    """
+    from app.analytics.series import valid_snapshots, is_number
+    snaps = valid_snapshots()
+    unrealized = sum(
+        p['market_value'] - p['cost_basis']
+        for p in (snaps[-1].get('positions') or [] if snaps else [])
+        if is_number(p.get('market_value')) and is_number(p.get('cost_basis'))
+    )
     taxable = max(0, unrealized)
     return {'unrealized_pnl': unrealized, 'potential_tax': round(taxable * 0.25, 2)}

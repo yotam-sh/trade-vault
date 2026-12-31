@@ -52,7 +52,6 @@ def test_reconcile_endpoint_returns_issues(client):
     get_table(PORTFOLIO_SNAPSHOTS).insert({
         'date': '2026-03-03', 'total_market_value': 10000,
         'positions': [{'holding_id': 1, 'market_value': 5000, 'quantity': 5}],
-        'cash_balance': 0, 'total_equity': 10000,
     })
     issues = client.post('/maintenance/reconcile').get_json()['issues']
     assert any('positions sum' in i['msg'] for i in issues)

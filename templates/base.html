@@ -7,10 +7,12 @@
     <title>{% block title %}TradeVault{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('asset', filename='tradevault-favicon.svg') }}">
     <link rel="apple-touch-icon" href="{{ url_for('asset', filename='tradevault-app-icon.svg') }}">
-    <link rel="stylesheet" href="/static/comet.css">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2/dist/chartjs-plugin-datalabels.min.js"></script>
-    <script>var T = {{ t_json|safe }};</script>
+    {% include 'partials/_fonts.html' %}
+    <link rel="stylesheet" href="{{ static_url('comet.css') }}">
+    {# Browsers that support it fetch a main page while its link is hovered, so the click is instant. #}
+    <script type="speculationrules">
+      {"prefetch": [{"where": {"selector_matches": ".tv-desktop-nav a, .tv-mobile-nav a, .tv-brand"}, "eagerness": "moderate"}]}
+    </script>
     {% block head %}{% endblock %}
 </head>
 <body data-currency="{{ currency_symbol }}">
@@ -276,7 +278,10 @@
       </div>
     </aside>
 
-    <script src="/static/comet.js"></script>
+    {# Scripts load after the content so they never delay showing the page. #}
+    <script src="{{ url_for('i18n_js', lang=lang, cur=currency, v=i18n_version) }}"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.min.js"></script>
+    <script src="{{ static_url('comet.js') }}"></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

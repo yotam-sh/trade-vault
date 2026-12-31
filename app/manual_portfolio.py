@@ -5,6 +5,7 @@ Trades go through the same ledger/FIFO engine as imports; current value is deriv
 from open tax lots priced via Yahoo Finance, written as a daily snapshot.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date as _date
 
 from app.holdings import get_holding
@@ -20,7 +21,7 @@ def _open_qty_for(holding_id):
 
 
 def record_trade(holding_id, action, date, shares, price, commission=0):
-    """Record a manual buy/sell, then rebuild lots/P&L/cash. Returns the txn id.
+    """Record a manual buy/sell, then rebuild lots/P&L. Returns the txn id.
 
     Raises ValueError on bad input or an oversell (insufficient open lots) — the
     caller surfaces it to the user rather than silently dropping the trade.
@@ -66,7 +67,7 @@ def record_trade(holding_id, action, date, shares, price, commission=0):
                          commission=commission)
 
     # Authoritative recompute: FIFO-replay lots from the ledger (fills sell_lot_details,
-    # realized P&L) and refresh snapshot cash/equity. Flushes to disk.
+    # realized P&L) and refresh snapshot totals. Flushes to disk.
     recompute_after_trade_change()
 
     # Keep is_active in step with reality: a buy/reopen reactivates, a closing sell
@@ -121,7 +122,7 @@ def refresh_prices_and_snapshot(date=None, prefer_session=None):
     from app.daily_prices import add_daily_price, get_latest_price
     from app.snapshots import generate_snapshot_from_prices
     from app.utils.translation_service import fetch_rich_info_from_yfinance
-    from app.yfinance_cache import upsert_yfinance_cache
+    from app.yfinance_cache import get_company_info, upsert_yfinance_cache
     from app.settings import set_setting
     from app.connection import flush_db
     from app.backfill import backfill_active_gaps
@@ -144,6 +145,16 @@ def refresh_prices_and_snapshot(date=None, prefer_session=None):
         a[0] += rem
         a[1] += lot.get('total_cost') or 0
 
+    # Fetch all quotes at once (network only), then write them one by one below.
+    tickers = {}
+    for hid, (qty, _cost) in agg.items():
+        holding = get_holding(hid)
+        if holding and qty > 0 and holding.get('is_active') is not False and holding.get('ticker'):
+            tickers[hid] = holding['ticker']
+    symbols = sorted(set(tickers.values()))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        quotes = dict(zip(symbols, pool.map(fetch_rich_info_from_yfinance, symbols)))
+
     rows = []
     priced = stale = 0
     for hid, (qty, cost) in agg.items():
@@ -162,9 +173,11 @@ def refresh_prices_and_snapshot(date=None, prefer_session=None):
         session = 'regular'
         price = None
         if ticker:
-            info = fetch_rich_info_from_yfinance(ticker)
+            info = quotes.get(ticker)
             if info:
-                upsert_yfinance_cache(hid, info)
+                # Keep the stored Hebrew translations; the quote only adds fresh fields.
+                kept = {k: v for k, v in get_company_info(hid, ticker).items() if k != 'fetch_failed_at'}
+                upsert_yfinance_cache(hid, {**kept, **info, 'holding_id': hid})
                 if prefer_session == 'regular':
                     # Record the true regular close only. Do NOT fall back to
                     # current_price here — at the scheduler's after-hours run time
@@ -176,6 +189,9 @@ def refresh_prices_and_snapshot(date=None, prefer_session=None):
                     session, price = _pick_session_price(info)
                 if price:
                     priced += 1
+        if price is not None and price != price:  # NaN from a bad quote
+            price = None
+            priced -= 1
         if price is None:
             last = get_latest_price(hid)  # regular-session last known
             if last and last.get('price'):

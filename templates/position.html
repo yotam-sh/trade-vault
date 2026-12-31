@@ -8,7 +8,6 @@
 {% macro signed_pct(n) -%}{{ '+' if (n or 0) >= 0 else '−' }}{{ '{:.2f}'.format((n or 0)|abs) }}%{%- endmacro %}
 
 {% block content %}
-{% set yi = data.yfinance_info or {} %}
 <div class="tv-page-head">
   <div>
     <h1>{{ pd.name if pd else h.name_he }}</h1>
@@ -28,7 +27,7 @@
         <span class="tv-pill {{ 'pos' if pd.pnl >= 0 else 'neg' }}">{{ signed_money(pd.pnl) }} ({{ signed_pct(pd.pnl_pct) }})</span>
         {% if pd.day_pct %}<span class="tv-num {{ 'pos' if pd.day_pct >= 0 else 'neg' }}" style="font-size:var(--fs-sm);">{{ signed_pct(pd.day_pct) }} {{ t.col_day if t.col_day else 'today' }}</span>{% endif %}
       </div>
-      {% if price_series %}<div style="height:200px; margin-top:16px;"><canvas id="pd-price"></canvas></div>{% endif %}
+      {% if market.symbol %}<div style="height:200px; margin-top:16px;" id="pd-price-box"><canvas id="pd-price"></canvas></div>{% endif %}
     </div>
   </div>
 
@@ -102,43 +101,47 @@
   </div>
   {% endif %}
 
-  {# ---- About (yfinance) ---- #}
-  {% if yi and (yi.description_he or yi.description or yi.market_cap) %}
-  <div class="tv-panel">
-    <div class="tv-panel-head"><div class="tv-panel-title">{{ t.position_about if t.position_about else 'About' }}</div></div>
-    <div class="tv-panel-body">
-      <div class="tv-stat-grid" style="grid-template-columns:repeat(2,1fr); margin-bottom:14px;">
-        {% if yi.fifty_two_week_high %}<div class="tv-stat"><span class="tv-overline">52W</span><span class="tv-num">{{ money(yi.fifty_two_week_low) }} – {{ money(yi.fifty_two_week_high) }}</span></div>{% endif %}
-        {% if yi.market_cap %}<div class="tv-stat"><span class="tv-overline">{{ t.position_mktcap if t.position_mktcap else 'Market cap' }}</span><span class="tv-num">{{ '{:,.0f}'.format(yi.market_cap) }}</span></div>{% endif %}
-      </div>
-      {% set desc = (yi.description_he if (lang == 'he' and yi.description_he) else yi.description) %}
-      {% if desc %}<p style="color:var(--text-secondary); font-size:var(--fs-sm); line-height:1.65;">{{ desc }}</p>{% endif %}
-    </div>
-  </div>
-  {% endif %}
+  {# ---- About (Yahoo info; refreshed by the script below) ---- #}
+  <div id="pd-about">{% with yi = market.info %}{% include 'partials/_position_about.html' %}{% endwith %}</div>
 </div>
 {% endblock %}
 
 {% block scripts %}
-{% if price_series %}
 <script>
 (function () {
-  var ps = {{ price_series|tojson }}, css = TV.css;
-  var ctx = document.getElementById('pd-price'); if (!ctx) return;
-  var up = {{ 'true' if (pd and pd.pnl >= 0) else 'false' }};
-  var col = css(up ? '--positive' : '--negative');
-  var grad = ctx.getContext('2d').createLinearGradient(0, 0, 0, 200);
-  grad.addColorStop(0, up ? 'rgba(70,207,131,0.28)' : 'rgba(255,93,108,0.28)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
-  new Chart(ctx, {
-    type: 'line',
-    data: { labels: ps.map(function (p) { return p.date; }),
-      datasets: [{ data: ps.map(function (p) { return p.close; }), borderColor: col, backgroundColor: grad, borderWidth: 2, fill: true, tension: 0.2, pointRadius: 0 }] },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
-      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: css('--text-muted') } },
-        y: { grid: { color: css('--border-soft') }, ticks: { color: css('--text-muted') } } } }
+  var market = { pending: {{ market.pending|tojson }}, prices: {{ market.prices|tojson }} };
+  var css = TV.css, chart = null;
+
+  function drawPrices(ps) {
+    var ctx = document.getElementById('pd-price'); if (!ctx || !ps.length) return;
+    if (chart) chart.destroy();
+    var up = {{ 'true' if (pd and pd.pnl >= 0) else 'false' }};
+    var col = css(up ? '--positive' : '--negative');
+    var grad = ctx.getContext('2d').createLinearGradient(0, 0, 0, 200);
+    grad.addColorStop(0, up ? 'rgba(70,207,131,0.28)' : 'rgba(255,93,108,0.28)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    chart = new Chart(ctx, {
+      type: 'line',
+      data: { labels: ps.map(function (p) { return p.date; }),
+        datasets: [{ data: ps.map(function (p) { return p.close; }), borderColor: col, backgroundColor: grad, borderWidth: 2, fill: true, tension: 0.2, pointRadius: 0 }] },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: css('--text-muted') } },
+          y: { grid: { color: css('--border-soft') }, ticks: { color: css('--text-muted') } } } }
+    });
+  }
+  function finish(m) {
+    var box = document.getElementById('pd-price-box');
+    if (box && !m.prices.length) box.hidden = true;
+  }
+
+  drawPrices(market.prices);
+  if (!market.pending) { finish(market); return; }
+  // Yahoo data is being fetched in the background: fill the page in when it arrives.
+  TV.poll('/api/position/{{ data.holding_id }}/market', function (m) {
+    drawPrices(m.prices);
+    document.getElementById('pd-about').innerHTML = m.about;
+    finish(m);
   });
 })();
 </script>
-{% endif %}
 {% endblock %}

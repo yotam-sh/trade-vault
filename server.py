@@ -304,9 +304,8 @@ def maintenance_rebuild_lots():
 def maintenance_sync_holdings():
     lang = _get_lang()
     from app.holdings import sync_active_holdings
-    from app.recompute import recompute_cash
     activated, deactivated = sync_active_holdings()
-    recompute_cash()
+    flush_db()
     flash(_t('sync_holdings_done', lang, activated=activated, deactivated=deactivated), 'success')
     return redirect(url_for('maintenance'))
 
@@ -611,6 +610,62 @@ def asset(filename):
     return send_from_directory(_ASSET_DIR, filename, max_age=86400)
 
 
+def static_url(filename):
+    """URL of a static file that changes when the file does, so browsers can keep it."""
+    try:
+        version = int(os.path.getmtime(os.path.join(app.static_folder, filename)))
+    except OSError:
+        version = 0
+    return url_for('static', filename=filename, v=version)
+
+
+app.jinja_env.globals['static_url'] = static_url
+
+_KEEP_FOREVER = 'public, max-age=31536000, immutable'
+
+
+@app.after_request
+def _cache_versioned_static(response):
+    if request.endpoint == 'static' and 'v' in request.args and response.status_code in (200, 304):
+        response.headers['Cache-Control'] = _KEEP_FOREVER
+    return response
+
+
+@functools.lru_cache(maxsize=16)
+def _translations_for(lang, currency):
+    """(dict, json, version) of the UI strings, with ₪ swapped for the portfolio's symbol."""
+    import hashlib
+    from app.currency import currency_symbol
+    t_map, t_json = get_translations(lang), get_translations_json(lang)
+    if currency != 'ILS':
+        symbol = currency_symbol(currency)
+        t_map = {k: (v.replace('₪', symbol) if isinstance(v, str) else v) for k, v in t_map.items()}
+        t_json = t_json.replace('₪', symbol)
+    return t_map, t_json, hashlib.md5(t_json.encode()).hexdigest()[:10]
+
+
+@app.route('/i18n.js')
+def i18n_js():
+    """UI strings as a cacheable script (they'd otherwise add ~50 KB to every page)."""
+    from app.currency import SUPPORTED
+    lang = 'en' if request.args.get('lang') == 'en' else 'he'
+    currency = request.args.get('cur', 'ILS')
+    if currency not in dict(SUPPORTED):
+        currency = 'ILS'
+    response = Response(f'var T = {_translations_for(lang, currency)[1]};',
+                        mimetype='application/javascript')
+    response.headers['Cache-Control'] = _KEEP_FOREVER
+    return response
+
+
+@app.after_request
+def _persist_changes(response):
+    """Save pending writes after any request that can change data (no-op when none are)."""
+    if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        flush_db()
+    return response
+
+
 @app.context_processor
 def inject_translations():
     """Make t, lang, dir, t_json, app_version, and display_prefs available in every template."""
@@ -633,17 +688,11 @@ def inject_translations():
     from app.schemas import today_iso
     market_session = get_setting('market_session', {}) or {}
     today_session = market_session.get('session') if market_session.get('date') == today_iso() else None
-    t_map = get_translations(lang)
-    t_json = get_translations_json(lang)
-    # Display-only currency: swap the hardcoded ₪ in labels/flashes/JS for the
-    # active portfolio's symbol. ILS is the default and left byte-for-byte unchanged.
-    if currency != 'ILS':
-        t_map = {k: (v.replace('₪', symbol) if isinstance(v, str) else v)
-                 for k, v in t_map.items()}
-        t_json = t_json.replace('₪', symbol)
+    t_map, t_json, i18n_version = _translations_for(lang, currency)
     return {
         't': t_map,
         't_json': t_json,
+        'i18n_version': i18n_version,
         'lang': lang,
         'dir': 'ltr' if lang == 'en' else 'rtl',
         'app_version': APP_VERSION,
@@ -877,8 +926,8 @@ def settings_portfolios():
 
 @app.route('/')
 def index():
-    from app.analytics.portfolio_analytics import get_overview
-    overview = get_overview(_get_lang())
+    from app.analytics import chart_cache
+    overview = chart_cache.overview(_get_lang())
     portfolio = overview['portfolio'] if overview else None
     return render_template('index.html', portfolio=portfolio, ov=overview,
                            today=datetime.now().strftime('%Y-%m-%d'))
@@ -888,7 +937,6 @@ def _upload_trades(lang):
     """Save uploaded trade files (DDMMYYYY.xlsx) and import each."""
     from werkzeug.utils import secure_filename
     from app.importers import import_trades
-    from app.recompute import recompute_cash
     files = [f for f in request.files.getlist('file') if f and f.filename]
     if not files:
         flash(_t('flash_no_file', lang), 'error')
@@ -912,7 +960,7 @@ def _upload_trades(lang):
         except Exception:
             app.logger.exception('Trade import failed for %s', f.filename)
             errs += 1
-    recompute_cash()  # refresh snapshot cash from the new buys/sells (also flushes)
+    flush_db()
     _spawn_chart_warm()
     flash(_t('flash_trades_imported', lang, buys=buys, sells=sells, dups=dups, errors=errs),
           'success' if not errs else 'warning')
@@ -924,7 +972,6 @@ def _upload_morning_balance(lang):
     import tempfile
     from werkzeug.utils import secure_filename
     from app.importers import import_morning_balance_folder
-    from app.recompute import recompute_cash
     files = [f for f in request.files.getlist('file') if f and f.filename]
     if not files:
         flash(_t('flash_no_file', lang), 'error')
@@ -938,7 +985,7 @@ def _upload_morning_balance(lang):
         saved += 1
     try:
         result = import_morning_balance_folder(tmpdir)
-        recompute_cash()
+        flush_db()
         flash(_t('flash_morning_imported', lang, count=saved,
                  status=result.get('status', 'done')), 'success')
     except Exception:
@@ -1025,56 +1072,54 @@ def upload_daily():
 
 
 def _spawn_chart_warm():
-    """Precompute the heavy /graphs payloads in a background thread after a data change.
+    """Recompute the main pages' cached payloads in the background after a data change.
 
-    Best-effort UX: the lazy cache in chart_cache.cached() already guarantees
-    correctness on the next visit; this just makes that first visit warm. Must be
-    called AFTER the route's final flush so the daemon thread never races unflushed
-    writes in the request thread.
+    Only a head start: the cache already guarantees the next visit is correct.
     """
     from app.analytics.chart_cache import warm_charts
-    from app.connection import current_portfolio_id, using_portfolio
-    pid = current_portfolio_id()  # capture the active portfolio for the worker
-
-    def _worker():
-        try:
-            with using_portfolio(pid):
-                warm_charts()
-        except Exception:
-            app.logger.exception('chart warm failed')
-
-    threading.Thread(target=_worker, daemon=True, name='chart-warm').start()
+    from app.background import run_once
+    from app.connection import current_portfolio_id
+    lang = _get_lang()
+    run_once(f'warm:{current_portfolio_id()}:{lang}', lambda: warm_charts(lang))
 
 
-def _cash_card_context():
-    """Context for the shared cash status card (latest snapshot)."""
-    from app.snapshots import get_latest_snapshot
-    snap = get_latest_snapshot()
-    if not snap:
-        return {'current_cash': None, 'cash_pct': None, 'cash_as_of': None}
-    cash = snap.get('cash_balance')
-    equity = snap.get('total_equity') or 0
-    pct = (cash / equity * 100) if (cash is not None and equity) else None
-    return {'current_cash': cash, 'cash_pct': pct, 'cash_as_of': snap.get('date')}
+def _value_series():
+    """Value-vs-invested rows for the older chart pages (/transactions, /graphs)."""
+    from app.analytics.series import performance_series, daily_changes
+    changes = daily_changes()
+    return [{'date': r['date'], 'total_market_value': r['value'], 'net_invested': r['invested'],
+             'total_daily_pnl': changes.get(r['date'], {}).get('daily_pnl', 0)}
+            for r in performance_series()]
 
 
 @app.route('/analytics')
 def analytics_view():
     """Statistics deep-dive (Analytics page) on the v1.0 shell."""
-    from app.analytics.portfolio_analytics import get_analytics
-    return render_template('analytics.html', a=get_analytics(_get_lang()))
+    from app.analytics import chart_cache
+    from app.analytics.benchmark_analytics import get_benchmark_returns
+    a = chart_cache.analytics(_get_lang())
+    bench = get_benchmark_returns([r['date'] for r in a['return_path']]) if a else None
+    return render_template('analytics.html', a=a, bench=bench)
+
+
+@app.route('/api/benchmarks')
+def api_benchmarks():
+    """Index returns aligned to the portfolio's dates; polled while a refresh is running."""
+    from app.analytics import chart_cache
+    from app.analytics.benchmark_analytics import get_benchmark_returns
+    a = chart_cache.analytics(_get_lang())
+    return jsonify(get_benchmark_returns([r['date'] for r in a['return_path']] if a else []))
 
 
 @app.route('/activity')
 def activity_view():
-    """Unified activity timeline (trades + dividends + cash) on the v1.0 shell."""
-    from app.analytics.trade_analytics import get_activity
-    return render_template('activity.html', rows=get_activity(_get_lang()))
+    """Unified activity timeline (trades, dividends, deposits, withdrawals) on the v1.0 shell."""
+    from app.analytics import chart_cache
+    return render_template('activity.html', rows=chart_cache.activity(_get_lang()))
 
 
 @app.route('/transactions')
 def transactions_view():
-    from app.snapshots import list_snapshots
     start = request.args.get('start')
     end = request.args.get('end')
     log = get_transaction_log()
@@ -1092,7 +1137,7 @@ def transactions_view():
     year_tax = by_year.get(current_year, {})
     summary['net_tax'] = year_tax.get('net_tax', 0)
 
-    snapshots = sorted(list_snapshots(), key=lambda s: s['date'])
+    snapshots = _value_series()
     allocation_history = get_allocation_history()
     from app.transactions import list_transactions as _list_txns
     deposit_dates = [d['date'] for d in _list_txns(type_='deposit')]
@@ -1100,7 +1145,7 @@ def transactions_view():
     return render_template('transactions.html', log=log, summary=summary,
                            start=start, end=end, snapshots=snapshots,
                            allocation_history=allocation_history,
-                           deposit_dates=deposit_dates, **_cash_card_context())
+                           deposit_dates=deposit_dates)
 
 
 @app.route('/add-deposit', methods=['POST'])
@@ -1141,49 +1186,8 @@ def add_deposit_route():
         app.logger.exception('Add deposit failed')
         flash(_t('flash_deposit_error', lang), 'error')
 
-    from app.recompute import recompute_cash
-    recompute_cash()  # refresh snapshot cash/equity (also flushes)
-    return redirect(url_for('transactions_view'))
-
-
-@app.route('/set-cash', methods=['POST'])
-def set_cash_route():
-    """Record the authoritative idle-cash balance (anchors the cash series)."""
-    lang = _get_lang()
-    amount_str = request.form.get('amount', '').strip()
-    date_str = request.form.get('date', '').strip()
-
-    if not amount_str:
-        flash(_t('flash_no_amount', lang), 'error')
-        return redirect(url_for('transactions_view'))
-
-    try:
-        amount = float(amount_str)
-    except ValueError:
-        flash(_t('flash_invalid_amount', lang), 'error')
-        return redirect(url_for('transactions_view'))
-
-    if not math.isfinite(amount) or amount < 0:
-        flash(_t('flash_invalid_amount', lang), 'error')
-        return redirect(url_for('transactions_view'))
-
-    if date_str:
-        try:
-            datetime.strptime(date_str, '%Y-%m-%d')
-        except ValueError:
-            flash(_t('flash_invalid_date', lang), 'error')
-            return redirect(url_for('transactions_view'))
-
-    try:
-        from app.snapshots import set_cash_anchor
-        anchor = set_cash_anchor(amount, date=date_str or None)
-        flash(_t('flash_cash_success', lang,
-                 amount=f'{amount:,.2f}', date=anchor['date']), 'success')
-    except Exception:
-        app.logger.exception('Set cash balance failed')
-        flash(_t('flash_cash_error', lang), 'error')
-
-    flush_db()
+    from app.recompute import recompute_cashflows
+    recompute_cashflows()  # refresh snapshot deposit totals (also flushes)
     return redirect(url_for('transactions_view'))
 
 
@@ -1225,8 +1229,8 @@ def add_withdrawal_route():
         app.logger.exception('Add withdrawal failed')
         flash(_t('flash_withdrawal_error', lang), 'error')
 
-    from app.recompute import recompute_cash
-    recompute_cash()
+    from app.recompute import recompute_cashflows
+    recompute_cashflows()
     return redirect(url_for('transactions_view'))
 
 
@@ -1296,8 +1300,8 @@ def add_dividend_route():
         app.logger.exception('Add dividend failed')
         flash(_t('flash_dividend_error', lang), 'error')
 
-    from app.recompute import recompute_cash
-    recompute_cash()
+    from app.recompute import recompute_cashflows
+    recompute_cashflows()
     return redirect(url_for('transactions_view'))
 
 
@@ -1365,7 +1369,7 @@ def update_transaction_price_route(doc_id):
     if not ok:
         return jsonify({'error': 'transaction not found'}), 404
     from app.recompute import recompute_after_trade_change
-    recompute_after_trade_change()  # FIFO replay + cash refresh (also flushes)
+    recompute_after_trade_change()  # FIFO replay (also flushes)
     return jsonify({'success': True})
 
 
@@ -1377,7 +1381,7 @@ def delete_transaction_route(doc_id):
     if not ok:
         return jsonify({'error': 'transaction not found'}), 404
     from app.recompute import recompute_after_trade_change
-    recompute_after_trade_change()  # rebuild lots/P&L + cash after the delete
+    recompute_after_trade_change()  # rebuild lots/P&L after the delete
     return jsonify({'success': True})
 
 
@@ -1413,11 +1417,10 @@ def save_graph_layout():
 
 @app.route('/graphs')
 def graphs_view():
-    from app.snapshots import list_snapshots
     from app.settings import get_setting
     from app.analytics.benchmark_analytics import get_benchmark_data
     from app.analytics.chart_cache import cached
-    snapshots = list_snapshots()
+    snapshots = _value_series()
     monthly = cached('graphs:monthly', get_monthly_chart_data)
     historical_perf = cached('graphs:historical_perf', get_historical_performance)
     allocation_history = cached('graphs:allocation_history', get_allocation_history)
@@ -1430,11 +1433,7 @@ def graphs_view():
     })
 
     snap_dates = [s['date'] for s in snapshots]
-    try:
-        benchmark = get_benchmark_data(snap_dates)
-    except Exception:
-        app.logger.exception('Benchmark fetch failed')
-        benchmark = {'ta125': [], 'ta35': []}
+    benchmark = get_benchmark_data(snap_dates)
 
     # Extra data for shared chart partials
     daily_data = cached('graphs:daily_summary', get_daily_summary)
@@ -1477,10 +1476,9 @@ def graphs_view():
 
 @app.route('/positions')
 def positions_view():
-    from app.analytics.portfolio_analytics import get_overview
-    from app.analytics.trade_analytics import get_closed_positions
-    ov = get_overview(_get_lang())
-    closed = get_closed_positions()
+    from app.analytics import chart_cache
+    ov = chart_cache.overview(_get_lang())
+    closed = chart_cache.closed_positions()
     return render_template('holdings.html', ov=ov, closed=closed)
 
 
@@ -1546,26 +1544,34 @@ def api_rebalance_optimize():
 
 @app.route('/position/<int:holding_id>')
 def position_view(holding_id):
+    from app.analytics.position_analytics import get_position_drawer
+    from app.analytics.position_market import get_market_data
     data = get_position_data(holding_id)
     if data is None:
         return redirect(url_for('positions_view'))
-    if _get_lang() == 'he' and data.get('yfinance_symbol'):
-        from app.utils.translation_service import ensure_hebrew_translations_cached
-        yf_data = ensure_hebrew_translations_cached(data['holding'])
-        if yf_data:
-            data['yfinance_info'] = {**(data['yfinance_info'] or {}), **yf_data}
-    from app.analytics.position_analytics import get_position_drawer
-    pd = get_position_drawer(holding_id, _get_lang())
-    ph = (data.get('price_history') or [])[-180:]
-    return render_template('position.html', data=data, pd=pd,
-                           price_series=[{'date': r['date'], 'close': r['close']} for r in ph])
+    lang = _get_lang()
+    return render_template('position.html', data=data, pd=get_position_drawer(holding_id, lang),
+                           market=get_market_data(data['holding'], lang))
+
+
+@app.route('/api/position/<int:holding_id>/market')
+def api_position_market(holding_id):
+    """Yahoo price path + company info; polled by the position page while loading."""
+    from app.analytics.position_market import get_market_data
+    from app.holdings import get_holding
+    holding = get_holding(holding_id)
+    if not holding:
+        return jsonify({'error': 'Not found'}), 404
+    market = get_market_data(holding, _get_lang())
+    return jsonify({'pending': market['pending'], 'prices': market['prices'],
+                    'about': render_template('partials/_position_about.html', yi=market['info'])})
 
 
 @app.route('/api/holdings-lookup')
 def api_holdings_lookup():
     """Active open holdings (id/name/symbol/last price) for Quick-Add autocomplete."""
-    from app.analytics.portfolio_analytics import get_overview
-    ov = get_overview(_get_lang())
+    from app.analytics import chart_cache
+    ov = chart_cache.overview(_get_lang())
     items = [{'id': h['holding_id'], 'name': h['name'], 'symbol': h['symbol'],
               'price': round(h['market_value'] / h['quantity'], 4) if h['quantity'] else 0}
              for h in (ov['holdings'] if ov else [])]
@@ -1603,8 +1609,8 @@ def api_quick_add():
                 add_deposit(date=date_str, amount=amount)
             else:
                 add_withdrawal(date=date_str, amount=amount)
-            from app.recompute import recompute_cash
-            recompute_cash()
+            from app.recompute import recompute_cashflows
+            recompute_cashflows()
             message = _t('trade_added', lang)
         else:
             return jsonify({'ok': False, 'error': 'unknown kind'}), 400

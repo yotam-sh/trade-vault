@@ -28,7 +28,7 @@ from app.connection import using_portfolio, flush_db
 from app.holdings import add_holding, update_holding
 from app.transactions import add_deposit, add_buy, add_sell
 from app.daily_prices import add_daily_price
-from app.snapshots import generate_snapshot_from_prices, set_cash_anchor
+from app.snapshots import generate_snapshot_from_prices
 from app.settings import set_setting
 from app.recompute import recompute_after_trade_change
 from app.utils.translation_service import get_yfinance_history
@@ -209,9 +209,8 @@ def build():
 
         set_setting('last_import_date', calendar[-1])
 
-        # ── Finalize: tax lots, a clean cash figure, sensible rebalance targets ──
+        # ── Finalize: tax lots, sensible rebalance targets ──
         recompute_after_trade_change()
-        set_cash_anchor(8650.0, date=calendar[-1])
         set_setting('target_allocations_v2', {
             'groups': {'stock': 60, 'etf': 18, 'mutual_fund': 14, 'bond': 8},
             'holdings': {},  # leave holding-level targets for the optimizer to suggest

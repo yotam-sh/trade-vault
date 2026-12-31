@@ -273,18 +273,18 @@ def test_us_csv_import(tmp_path):
     assert res2['status'] == 'duplicate'
 
 
-def test_daily_import_interpolated_sell_credits_idle_cash(tmp_path):
-    """A daily import that reduces a holding interpolates a sell; its proceeds must land
-    in the snapshot's idle cash (the snapshot is healed after interpolation)."""
+def test_daily_import_interpolated_sell_reduces_invested(tmp_path):
+    """A daily import that reduces a holding interpolates a sell; the proceeds leave the
+    invested amount and the gain is unaffected."""
     get_db(); init_default_settings()
     from app.importers.daily_importer import import_daily_portfolio
-    from app.snapshots import list_snapshots
+    from app.analytics.series import performance_series
 
     hdr = "Symbol,Qty,Last Price,Change %,Bid,Bid Size,Ask,Ask Size,Mkt. Value,Total Cost,Unr. P/L %,Consensus\n"
     def row(sym, qty, mv):
         return f"{sym},{qty},80,0,80,1,80,1,{mv},{mv},0,Neutral\n"
     # day0 baseline (so day1's ASTS is a new position → interpolated buy → a lot exists);
-    # day1 adds ASTS@10 (interpolated buy, −800 cash); day2 reduces ASTS 10→6 (sell 4@80 = +320).
+    # day1 adds ASTS@10 (interpolated buy, 800 in); day2 reduces ASTS 10→6 (sell 4@80 = 320 out).
     d0 = tmp_path / 'd0.csv'; d0.write_text("undefined (2026-06-17)\n" + hdr + row('AXTI', 1, 80), encoding='utf-8')
     d1 = tmp_path / 'd1.csv'; d1.write_text("undefined (2026-06-18)\n" + hdr + row('AXTI', 1, 80) + row('ASTS', 10, 800), encoding='utf-8')
     d2 = tmp_path / 'd2.csv'; d2.write_text("undefined (2026-06-19)\n" + hdr + row('AXTI', 1, 80) + row('ASTS', 6, 480), encoding='utf-8')
@@ -293,6 +293,7 @@ def test_daily_import_interpolated_sell_credits_idle_cash(tmp_path):
     import_daily_portfolio(str(d1), force=True)
     import_daily_portfolio(str(d2), force=True)
 
-    snaps = {s['date']: s for s in list_snapshots()}
-    # The sale of 4 shares @ 80 = 320 proceeds must raise idle cash day-over-day.
-    assert round(snaps['2026-06-19']['cash_balance'] - snaps['2026-06-18']['cash_balance'], 2) == 320.0
+    perf = {r['date']: r for r in performance_series()}
+    assert perf['2026-06-18']['flow'] == 800
+    assert perf['2026-06-19']['flow'] == -320
+    assert {r['gain'] for r in perf.values()} == {0}

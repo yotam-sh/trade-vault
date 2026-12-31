@@ -1,4 +1,4 @@
-"""Chart cache: version token invalidation, memoization, and pruning."""
+"""Page cache: exact invalidation on writes, memoization, nothing persisted."""
 
 from app.connection import get_db, get_table, CHART_CACHE
 from app.settings import init_default_settings
@@ -53,14 +53,30 @@ def test_cached_payload_matches_fresh_compute():
     assert cached('sortlist', lambda: sorted([3, 1, 2])) == fresh
 
 
-def test_prune_drops_stale_version_entries():
+def test_any_write_invalidates():
+    """Edits that change neither row counts nor the latest value still refresh the cache."""
     _seed()
-    cached('a', lambda: [1])
-    cached('b', lambda: [2])
-    assert len(get_table(CHART_CACHE)) == 2
+    from app.holdings import list_holdings, update_holding
+    assert cached('name', lambda: list_holdings()[0]['name_he']) == 'נקסטקום'
+    update_holding(list_holdings()[0].doc_id, name_he='שם חדש')
+    assert cached('name', lambda: list_holdings()[0]['name_he']) == 'שם חדש'
 
-    _snap('2026-02-03')                          # bump version
-    cached('a', lambda: [1])                     # recompute 'a' → prunes stale 'b'
-    rows = get_table(CHART_CACHE).all()
-    assert [r['name'] for r in rows] == ['a']    # stale 'b' pruned
-    assert rows[0]['version'] == data_version()
+
+def test_cache_is_not_written_to_the_database():
+    _seed()
+    before = data_version()
+    cached('a', lambda: [1])
+    assert data_version() == before
+    assert len(get_table(CHART_CACHE)) == 0
+
+
+def test_payload_built_during_a_change_is_not_reused():
+    """If data changes while a payload is being built, the next request rebuilds it."""
+    _seed()
+
+    def builder():
+        _snap('2026-02-03')
+        return 'old'
+
+    assert cached('racy', builder) == 'old'
+    assert cached('racy', lambda: 'new') == 'new'

@@ -6,7 +6,7 @@ then fetches English stock names from yfinance.
 
 from app.holdings import update_holding, get_holding_by_tase_id
 from app.settings import get_setting, set_setting, get_shared_setting, set_shared_setting
-from app.yfinance_cache import get_yfinance_cache, upsert_yfinance_cache
+from app.yfinance_cache import get_company_info, get_yfinance_cache, upsert_yfinance_cache
 
 
 def fetch_data_from_tase(tase_id):
@@ -427,10 +427,13 @@ def get_yfinance_history(yfinance_symbol):
             return []
         result = []
         for ts, row in hist.iterrows():
+            close, volume = row['Close'], row.get('Volume', 0)
+            if close != close:  # NaN: Yahoo lists the day but has no price for it
+                continue
             result.append({
                 'date': ts.strftime('%Y-%m-%d'),
-                'close': round(float(row['Close']), 4),
-                'volume': int(row.get('Volume', 0)),
+                'close': round(float(close), 4),
+                'volume': int(volume) if volume == volume else 0,
             })
         return result
     except Exception as e:
@@ -509,7 +512,7 @@ def ensure_yfinance_info_cached(holding, force_refresh=False):
         return None
 
     holding_id = holding.doc_id
-    cached = get_yfinance_cache(holding_id)
+    cached = get_company_info(holding_id, yfinance_symbol)
     fetched_at = cached.get('info_fetched_at')
 
     stale = True

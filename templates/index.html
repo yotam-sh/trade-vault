@@ -28,7 +28,7 @@
   <section style="text-align:center; padding:8px 0 4px;">
     <div class="tv-overline">{{ t.stat_total_value }} · {{ (active_portfolio or {}).get('name','') }}</div>
     <div class="tv-hero-row" style="justify-content:center; margin-top:8px;">
-      <span class="tv-hero-val">{{ money(ov.total_equity) }}</span>
+      <span class="tv-hero-val">{{ money(portfolio.total_value) }}</span>
       <span class="tv-pill {{ tone }}">
         {{ tv_icon('trending-up' if tone=='pos' else 'trending-down', 16) }}
         {{ signed_money(portfolio.daily_pnl) }} ({{ signed_pct(ov.daily_pct) }})
@@ -83,10 +83,6 @@
         <div class="tv-kpi">
           <div class="tv-overline">{{ t.realized_pnl_label if t.realized_pnl_label else 'Realized P/L' }}</div>
           <div class="tv-kpi-val {{ 'pos' if ov.realized_pnl >= 0 else 'neg' }}">{{ signed_money(ov.realized_pnl) }}</div>
-        </div>
-        <div class="tv-kpi">
-          <div class="tv-overline">{{ t.idle_cash if t.idle_cash else 'Idle cash' }}</div>
-          <div class="tv-kpi-val">{{ money(ov.idle_cash) }}</div>
         </div>
       </div>
     </div>
@@ -231,7 +227,9 @@
   var sym = {{ currency_symbol|tojson }};
   var css = TV.css;
 
-  // ---- Value chart (equity vs net invested) ----
+  var names = {{ {'value': t.stat_total_value, 'invested': t.stat_cost, 'deposit': t.value_deposit}|tojson }};
+
+  // ---- Value chart (market value vs money invested) ----
   var vctx = document.getElementById('tv-value-chart');
   var valueChart = null;
   function sliceSeries(n) {
@@ -248,13 +246,13 @@
     var cfg = {
       type: 'line',
       data: { labels: labels, datasets: [
-        { label: 'equity', data: data.map(function (d) { return d.equity; }),
+        { label: names.value, data: data.map(function (d) { return d.value; }),
           borderColor: css('--accent'), backgroundColor: grad, borderWidth: 2, fill: true,
           tension: 0.25, pointRadius: 0, pointHoverRadius: 4 },
-        { label: 'invested', data: data.map(function (d) { return d.invested; }),
+        { label: names.invested, data: data.map(function (d) { return d.invested; }),
           borderColor: css('--text-muted'), borderWidth: 1.5, borderDash: [5, 4], fill: false,
           tension: 0, pointRadius: 0 },
-        { label: 'deposit', data: depData, showLine: false,
+        { label: names.deposit, data: depData, showLine: false,
           borderColor: css('--glow'), backgroundColor: css('--glow'),
           pointRadius: 4, pointHoverRadius: 6, pointStyle: 'circle' }
       ]},
@@ -263,7 +261,7 @@
         interaction: { mode: 'index', intersect: false },
         plugins: { legend: { display: false },
           tooltip: { callbacks: { label: function (c) {
-            if (c.dataset.label === 'deposit') { return c.parsed.y == null ? null : 'deposit'; }
+            if (c.dataset.label === names.deposit) { return c.parsed.y == null ? null : names.deposit; }
             return c.dataset.label + ': ' + TV.fmtMoney(c.parsed.y, sym); } } } },
         scales: {
           x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: css('--text-muted') } },

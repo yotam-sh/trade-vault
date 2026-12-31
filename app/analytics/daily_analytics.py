@@ -1,14 +1,11 @@
 """Daily analytics - daily summary, details, and pivot views."""
 
-"""Portfolio analytics and reporting queries, including frontend view queries."""
-
-import calendar
 from datetime import datetime
 from collections import defaultdict
 
 from app.holdings import get_holding
-from app.snapshots import list_snapshots, get_latest_snapshot
-from app.transactions import list_transactions, get_total_deposits, get_total_withdrawals
+from app.snapshots import list_snapshots
+from app.transactions import list_transactions
 from app.utils.trading_calendar import active_non_trading_day_fn
 
 
@@ -44,12 +41,13 @@ def get_daily_summary(start_date=None, end_date=None):
             if pnl is None:
                 continue
 
+            morning = (pos.get('market_value', 0) or 0) - pnl  # value at the prior close
             enriched = enriched_positions[i]
             pos_info = {
                 **display_name_fields(enriched),
                 'holding_id': pos.get('holding_id'),
                 'daily_pnl': pnl,
-                'daily_pnl_pct': round(pnl / pos.get('market_value', 1) * 100, 2) if pos.get('market_value') else 0,
+                'daily_pnl_pct': round(pnl / morning * 100, 2) if morning > 0 else 0,
             }
 
             if best is None or pnl > best['daily_pnl']:
@@ -277,6 +275,19 @@ def get_pivot_by_security(start_date=None, end_date=None):
     return {'groups': list(result.values()), 'grand_total': grand_total}
 
 
+_MONTH_NAMES = {
+    'he': ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
+           'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'],
+    'en': ['January', 'February', 'March', 'April', 'May', 'June',
+           'July', 'August', 'September', 'October', 'November', 'December'],
+}
+
+
+def month_name(number, lang='he'):
+    """Full calendar-month name (1 = January)."""
+    return _MONTH_NAMES['en' if lang == 'en' else 'he'][number - 1]
+
+
 def get_historical_performance():
     """Return average daily P&L % grouped by day-of-week, week-of-year, and month-of-year.
 
@@ -292,7 +303,10 @@ def get_historical_performance():
     week_buckets = defaultdict(list)   # 1..53
     month_buckets = defaultdict(list)  # 1..12
 
+    not_trading = active_non_trading_day_fn()
     for snap in all_snapshots:
+        if not_trading(snap['date']):
+            continue  # e.g. a price refresh on a Saturday — not a market day
         dc = changes.get(snap['date'], {})
         morning_value = dc.get('morning_value', 0)
         if not morning_value or morning_value <= 0:
@@ -306,10 +320,6 @@ def get_historical_performance():
 
     day_names_he = ['שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת', 'ראשון']
     day_names_en = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-    month_names_he = ['', 'ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
-                      'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר']
-    month_names_en = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
     by_day = []
     for dow in sorted(day_buckets):
@@ -338,8 +348,8 @@ def get_historical_performance():
         vals = month_buckets[mo]
         by_month.append({
             'key': mo,
-            'label_he': month_names_he[mo],
-            'label_en': month_names_en[mo],
+            'label_he': month_name(mo, 'he'),
+            'label_en': month_name(mo, 'en'),
             'avg_pct': round(sum(vals) / len(vals), 3),
             'count': len(vals),
         })

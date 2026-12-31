@@ -57,17 +57,23 @@ def test_overview_holdings_carry_raw_name_fields():
         assert k in h, f'missing raw field {k}'
 
 
-def test_overview_total_equity_includes_idle_cash():
-    """Portfolio Value (total_equity) = positions market value + idle cash."""
+def test_overview_has_no_cash():
+    """The portfolio is the securities only: value, chart and allocation agree, and
+    uninvested deposits appear nowhere."""
     _seed()
+    from app.transactions import add_deposit
     from app.analytics.portfolio_analytics import get_overview
+    add_deposit('2026-02-01', 50000)
     ov = get_overview('he')
-    assert round(ov['total_equity'], 2) == round(ov['portfolio']['total_value'] + ov['idle_cash'], 2)
+    assert ov['portfolio']['total_value'] == 10000
+    assert ov['series'][-1]['value'] == 10000
+    assert sum(a['value'] for a in ov['allocation']) == 10000
+    assert 'cash' not in {a['key'] for a in ov['allocation']}
+    assert 'cash' not in get_allocation_history()[0]
 
 
-def test_total_return_includes_idle_cash():
-    """Total Return ('cost change') compares equity (positions + idle cash) to net
-    invested, so uninvested cash isn't counted as a loss."""
+def test_total_return_ignores_uninvested_deposits():
+    """Total return compares the securities' value with the money put into securities."""
     get_db(); init_default_settings()
     from app.transactions import add_deposit
     from app.manual_portfolio import record_trade
@@ -76,18 +82,18 @@ def test_total_return_includes_idle_cash():
 
     hid = add_holding(name_he='S', ticker='S', security_type='stock', currency='USD')
     add_deposit('2026-02-01', 1000, currency='USD')
-    record_trade(hid, 'buy', '2026-02-02', shares=10, price=60)   # spends 600 → 400 cash idle
-    materialize_position_in_snapshot(hid, 59.0)                   # positions now worth 590
+    record_trade(hid, 'buy', '2026-02-02', shares=10, price=60)   # 600 of the 1000 invested
+    materialize_position_in_snapshot(hid, 59.0)                   # now worth 590
 
     pv = get_portfolio_value()
-    assert round(pv['total_cost'], 2) == 1000.0                  # net invested
-    # equity (590 + 400 cash) − 1000 = −10, NOT market_value − net_invested (590 − 1000 = −410).
-    assert round(pv['unrealized_pnl'], 2) == -10.0
+    assert pv['total_cost'] == 600
+    assert pv['unrealized_pnl'] == -10
+    assert round(pv['unrealized_pnl_pct'], 4) == round(-10 / 600 * 100, 4)
 
 
 def test_daily_pnl_derived_when_snapshot_pnl_zero():
     """Manual/US snapshots store total_daily_pnl=0; the daily change is derived from the
-    change in total return Δ(equity − net_invested) instead of reading a flat 0."""
+    change in gain Δ(value − invested) instead of reading a flat 0."""
     get_db(); init_default_settings()
     from app.transactions import add_deposit
     from app.manual_portfolio import record_trade
@@ -97,8 +103,8 @@ def test_daily_pnl_derived_when_snapshot_pnl_zero():
     hid = add_holding(name_he='S', ticker='S', security_type='stock', currency='USD')
     add_deposit('2026-06-17', 1000, currency='USD')
     record_trade(hid, 'buy', '2026-06-17', shares=10, price=60)
-    materialize_position_in_snapshot(hid, 60.0, date='2026-06-17')   # equity 1000, return 0
-    materialize_position_in_snapshot(hid, 59.0, date='2026-06-18')   # equity 990, return −10
+    materialize_position_in_snapshot(hid, 60.0, date='2026-06-17')   # worth 600, gain 0
+    materialize_position_in_snapshot(hid, 59.0, date='2026-06-18')   # worth 590, gain −10
 
     dc = daily_changes()
     assert dc['2026-06-17']['daily_pnl'] == 0                        # first day, no prior
