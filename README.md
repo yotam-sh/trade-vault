@@ -156,7 +156,7 @@ The data is plain files on the db volume, so you can always recover by hand:
 
 - **Locked out of login (TOTP)** — delete `db/auth.json` on the volume to clear the configured secret (the gate disables when no secret is set), or set/replace the `TOTP_SECRET` environment variable and restart, then set login up again from the Maintenance page.
 - **App won't boot / corrupted DB** — restore a backup by replacing `db/db.json` (or the relevant per-portfolio file) on the volume with a known-good copy (exports live in `db/imports/`), then restart. Each portfolio is a single TinyDB JSON file.
-- **Stuck dependencies after an upgrade** — in Docker, rebuild the image (the durable path); on a bare-metal install, run `pip install --upgrade -r requirements.txt` in the app's environment.
+- **Stuck dependencies after an upgrade** — in Docker, update to the newest image (the durable path); on a bare-metal install, run `pip install --upgrade -r requirements.txt` in the app's environment.
 
 ## Project Structure
 
@@ -166,6 +166,7 @@ TradeVault/
 ├── requirements.txt        # Python dependencies
 ├── Dockerfile              # Container image (python:3.12-slim, Gunicorn)
 ├── docker-compose.yml      # Compose stack with named volumes
+├── .github/workflows/      # Tests + image publishing to GitHub Container Registry
 ├── .env.example            # Environment variable template
 ├── app/
 │   ├── connection.py       # TinyDB singleton, per-portfolio DB routing & table constants
@@ -338,10 +339,16 @@ The compose file mounts two named volumes:
 - `tradevault_db` → `/data/db` (the TinyDB databases; `DB_PATH=/data/db/db.json`)
 - `tradevault_data` → `/app/data` (your import files)
 
-To update to a newer image:
+GitHub Actions tests every push to `main` and the `version_*` branches, then publishes the image to GitHub Container Registry as `ghcr.io/yotam-sh/trade-vault`. Compose downloads that image, so the server doesn't build anything.
+
+To update to the newest image:
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+To pin or roll back, set `TRADEVAULT_TAG` in `.env` to a release (`1.0.4`) or a commit (`sha-abc1234`). To run local code changes instead, use `docker compose up -d --build`.
+
+> A new package on GitHub starts private. Make it public in its package settings, or sign in on the server with `docker login ghcr.io` and a token that has `read:packages`.
 
 > **Note:** Gunicorn runs with `--workers 1` because TinyDB's `CachingMiddleware` is not safe for concurrent writes across multiple worker processes.
 
