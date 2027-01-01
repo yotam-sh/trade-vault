@@ -9,11 +9,11 @@ from app.utils.data_enrichment import enrich_trade_with_holding, display_name_fi
 
 
 def get_activity(lang='he'):
-    """Unified, newest-first activity timeline: trades, dividends, and cash moves.
+    """Unified, newest-first activity timeline: trades, dividends, deposits and withdrawals.
 
     One row per transaction (excluding internal ``month_summary`` aggregates), with a
     signed ``amount`` (outflows negative), a ``kind`` (buy/sell/dividend/deposit/
-    withdraw) and a ``group`` (buy/sell/dividend/cash) for filter chips.
+    withdraw) and a ``group`` (buy/sell/dividend/transfer) for filter chips.
     """
     from app.analytics.portfolio_analytics import _display_name
 
@@ -34,9 +34,9 @@ def get_activity(lang='he'):
         elif ty == 'dividend':
             kind, group, amount = 'dividend', 'dividend', amt
         elif ty == 'deposit':
-            kind, group, amount = 'deposit', 'cash', amt
+            kind, group, amount = 'deposit', 'transfer', amt
         elif ty == 'withdrawal':
-            kind, group, amount = 'withdraw', 'cash', -amt
+            kind, group, amount = 'withdraw', 'transfer', -amt
         else:
             continue
         rows.append({
@@ -167,6 +167,7 @@ def get_trade_history(start_date=None, end_date=None):
             'total_amount': txn.get('total_amount', 0),
             'currency': txn.get('currency', 'ILS'),
             'realized_pnl': realized_pnl,
+            'has_lot_details': bool(txn.get('sell_lot_details')),
             'position_type': position_type,
             'holding_id': hid,
             'source': txn.get('source', 'manual'),
@@ -222,8 +223,9 @@ def get_closed_positions():
         avg_sell = total_sell_amount / total_sell_shares if total_sell_shares else 0
 
         # Use realized P&L from sell_lot_details when available
-        total_pnl = sum(s.get('realized_pnl', 0) or 0 for s in sells)
-        if total_pnl == 0:
+        if any(s.get('has_lot_details') for s in sells):
+            total_pnl = sum(s.get('realized_pnl', 0) or 0 for s in sells)
+        else:
             total_pnl = total_sell_amount - total_buy_amount
 
         # Use enriched data from trades (already has name_en, ticker, etc.)

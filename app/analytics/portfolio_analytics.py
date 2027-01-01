@@ -1,14 +1,20 @@
 """Portfolio overview analytics - current value and P&L summary."""
 
 from app.holdings import get_holding
-from app.snapshots import get_latest_snapshot, list_snapshots
+from app.snapshots import get_latest_snapshot
 from app.transactions import get_total_deposits, get_total_withdrawals, get_total_dividends
 
 from app.utils.data_enrichment import enrich_position_with_holding
 
 
 def get_portfolio_value():
-    """Get current portfolio value and key metrics."""
+    """Get current portfolio value and key metrics (securities only — cash is not tracked).
+
+    ``total_cost`` is the net money put into securities and ``unrealized_pnl`` the total
+    return on it (open and realized), both from the canonical performance series.
+    """
+    from app.analytics.series import performance_series, gain_pct, daily_changes
+
     snap = get_latest_snapshot()
     if not snap:
         return None
@@ -19,24 +25,16 @@ def get_portfolio_value():
         enriched = enrich_position_with_holding(pos)
         positions.append(enriched)
 
-    net_invested = get_total_deposits() - get_total_withdrawals()
-    # Total return compares current worth to net invested. Current worth is *equity*
-    # (positions + idle cash), not market value alone — otherwise uninvested cash is
-    # counted as a loss. This is most visible on books carrying meaningful idle cash
-    # (e.g. the US portfolio), where market_value - net_invested understates the return
-    # by the whole cash balance.
-    cash = snap.get('cash_balance', 0) or 0
-    equity = snap.get('total_equity')
-    if equity is None:
-        equity = snap['total_market_value'] + cash
-    total_return = equity - net_invested
+    perf = performance_series()
+    latest = perf[-1] if perf else {
+        'date': snap['date'], 'value': 0, 'invested': 0, 'gain': 0, 'twr': 1.0}
     return {
         'date': snap['date'],
-        'total_value': snap['total_market_value'],
-        'total_cost': net_invested,
-        'unrealized_pnl': total_return,
-        'unrealized_pnl_pct': (total_return / net_invested * 100) if net_invested else 0,
-        'daily_pnl': snap['total_daily_pnl'],
+        'total_value': latest['value'],
+        'total_cost': latest['invested'],
+        'unrealized_pnl': latest['gain'],
+        'unrealized_pnl_pct': gain_pct(latest),
+        'daily_pnl': daily_changes(start_date=latest['date']).get(latest['date'], {}).get('daily_pnl', 0),
         'num_positions': snap['num_positions'],
         'positions': positions,
     }
@@ -49,7 +47,6 @@ _TYPE_META = {
     'mutual_fund': ('קרנות', 'Funds', '#ff9d6b'),
     'bond':        ('אג"ח', 'Bonds', '#46cf83'),
     'other':       ('אחר', 'Other', '#f0ab3e'),
-    'cash':        ('מזומן', 'Cash', '#756a8c'),
 }
 
 
@@ -89,45 +86,47 @@ def _realized_total():
     return round(total, 2)
 
 
+def _deposit_snapshot_dates(dates):
+    """Snapshot dates on which a deposit first shows (deposit day, or the next snapshot)."""
+    from bisect import bisect_left
+    from app.transactions import list_transactions
+    marked = set()
+    for t in list_transactions(type_='deposit'):
+        i = bisect_left(dates, t['date'][:10])
+        if i < len(dates):
+            marked.add(dates[i])
+    return marked
+
+
 def get_overview(lang='he'):
     """Assemble everything the redesigned Overview (dashboard) needs in one call.
 
     Reuses the canonical series/value helpers so the dashboard agrees with every
     other view. Returns None when there is no snapshot yet.
     """
-    from app.analytics.series import equity_series, daily_changes
-    from app.snapshots import get_latest_snapshot
+    from app.analytics.series import performance_series, daily_changes
 
     pv = get_portfolio_value()
     if not pv:
         return None
 
-    snap = get_latest_snapshot()
-    idle_cash = (snap.get('cash_balance', 0) or 0) if snap else 0
-
     # Today's change % (canonical, includes the manual/US derivation).
     dc = daily_changes().get(pv['date'], {})
     daily_pct = round(dc.get('change_pct', 0), 2)
 
-    # Value chart: equity vs net invested over time, flagging deposit days (a rise in
-    # net_invested vs the prior point) so the chart can mark them.
-    series = []
-    _prev_inv = None
-    for s in equity_series():
-        inv = round(s['net_invested'], 2)
-        series.append({'date': s['date'], 'equity': round(s['total_equity'], 2),
-                       'invested': inv, 'deposit': _prev_inv is not None and inv > _prev_inv + 0.01})
-        _prev_inv = inv
+    # Value chart: market value vs money invested in securities, marking deposit days.
+    perf = performance_series()
+    deposit_dates = _deposit_snapshot_dates([r['date'] for r in perf])
+    series = [{'date': r['date'], 'value': r['value'], 'invested': r['invested'],
+               'deposit': r['date'] in deposit_dates} for r in perf]
 
-    # Allocation by security type (+ a cash band so the donut totals to equity).
+    # Allocation by security type (totals to the portfolio value).
     by_type = {}
     for p in pv['positions']:
         mv = p.get('market_value', 0) or 0
         if mv <= 0:
             continue
         by_type[p.get('security_type', 'other')] = by_type.get(p.get('security_type', 'other'), 0) + mv
-    if idle_cash > 0:
-        by_type['cash'] = by_type.get('cash', 0) + idle_cash
     total_alloc = sum(by_type.values()) or 1
     allocation = []
     for tkey, val in sorted(by_type.items(), key=lambda kv: kv[1], reverse=True):
@@ -211,8 +210,6 @@ def get_overview(lang='he'):
     return {
         'portfolio': pv,
         'daily_pct': daily_pct,
-        'idle_cash': round(idle_cash, 2),
-        'total_equity': round((pv['total_value'] or 0) + idle_cash, 2),
         'realized_ytd': _realized_ytd(),
         'realized_pnl': _realized_total(),
         'series': series,
@@ -223,53 +220,62 @@ def get_overview(lang='he'):
     }
 
 
+def _drawdown(perf):
+    """Decline from the most recent all-time high of the time-weighted return.
+
+    ``path`` runs from that high to today and is empty when the portfolio is at its high.
+    ``max`` is the deepest decline over the whole history.
+    """
+    peak, peak_i, deepest = 0.0, 0, 0.0
+    for i, r in enumerate(perf):
+        if r['twr'] >= peak:
+            peak, peak_i = r['twr'], i
+        elif peak:
+            deepest = min(deepest, r['twr'] / peak - 1)
+    path = [{'date': r['date'], 'value': round((r['twr'] / peak - 1) * 100, 2) if peak else 0}
+            for r in perf[peak_i:]]
+    current = path[-1]['value']
+    return {
+        'peak_date': perf[peak_i]['date'],
+        'current': current,
+        'max': round(deepest * 100, 2),
+        'path': path if current < 0 else [],
+    }
+
+
 def get_analytics(lang='he'):
     """Aggregate the statistics deep-dive (Analytics page). Reuses canonical series.
 
     Returns summary stats + chart-ready series, or None when there is no history.
     """
     from datetime import date
-    from app.analytics.series import equity_series, daily_changes
-    from app.analytics.daily_analytics import get_historical_performance
+    from app.analytics.series import performance_series, daily_changes, monthly_returns, gain_pct
+    from app.analytics.daily_analytics import get_historical_performance, month_name
 
-    eq = equity_series()
-    if not eq:
+    perf = performance_series()
+    if not perf:
         return None
 
-    # Total-return path: (equity − net_invested) / net_invested, per snapshot date.
-    # Drawdown uses TWR index so deposits/withdrawals don't inflate or mask the peak.
-    ret_path, dd_path = [], []
-    twr_index, twr_peak, max_dd = 1.0, 1.0, 0.0
-    prev_eq, prev_inv = None, None
-    for s in eq:
-        inv = s['net_invested'] or 0
-        eq_val = s['total_equity']
-        tr_pct = ((eq_val - inv) / inv * 100) if inv else 0
-        ret_path.append({'date': s['date'], 'value': round(tr_pct, 2)})
-        if prev_eq is not None and prev_eq > 0:
-            cf = inv - (prev_inv or 0)
-            twr_index *= 1 + (eq_val - prev_eq - cf) / prev_eq
-        twr_peak = max(twr_peak, twr_index)
-        dd = (twr_index / twr_peak - 1) * 100
-        dd_path.append({'date': s['date'], 'value': round(dd, 2)})
-        max_dd = min(max_dd, dd)
-        prev_eq, prev_inv = eq_val, inv
+    # Cumulative time-weighted return, comparable with an index: adding or withdrawing
+    # money doesn't move it.
+    ret_path = [{'date': r['date'], 'value': round((r['twr'] - 1) * 100, 2)} for r in perf]
+    drawdown = _drawdown(perf)
 
-    # Monthly returns from Δ(equity − net_invested) within each calendar month.
-    by_month = {}
-    for s in eq:
-        ym = s['date'][:7]
-        tr = (s['total_equity'] - (s['net_invested'] or 0))
-        m = by_month.setdefault(ym, {'first_tr': tr, 'first_eq': s['total_equity'], 'last_tr': tr})
-        m['last_tr'] = tr
-    monthly = []
-    for ym in sorted(by_month):
-        m = by_month[ym]
-        base = m['first_eq'] or 1
-        monthly.append({'month': ym, 'pct': round((m['last_tr'] - m['first_tr']) / base * 100, 2)})
+    monthly = monthly_returns(perf)
     month_pcts = [m['pct'] for m in monthly]
     best_month = max(month_pcts) if month_pcts else 0
     worst_month = min(month_pcts) if month_pcts else 0
+
+    # Average return per calendar month (all Januaries together, and so on), like the
+    # weekday chart. ``months`` lists what went into each bar.
+    by_calendar_month = {}
+    for m in monthly:
+        by_calendar_month.setdefault(int(m['month'][5:7]), []).append(m)
+    month_avg = [{
+        'label': month_name(num, lang),
+        'pct': round(sum(m['pct'] for m in items) / len(items), 2),
+        'months': [{'year': m['month'][:4], 'pct': m['pct']} for m in items],
+    } for num, items in sorted(by_calendar_month.items())]
 
     # Win rate from canonical daily changes.
     changes = daily_changes()
@@ -278,14 +284,12 @@ def get_analytics(lang='he'):
     losses = sum(1 for _, c in day_items if (c.get('change_pct') or 0) < 0)
     win_rate = round(wins / (wins + losses) * 100, 1) if (wins + losses) else 0
 
-    # Annualized from the total-return span.
-    pv = get_portfolio_value()
-    total_ret_pct = pv['unrealized_pnl_pct'] if pv else 0
-    try:
-        span = (date.fromisoformat(eq[-1]['date']) - date.fromisoformat(eq[0]['date'])).days or 1
-        annualized = round(((1 + total_ret_pct / 100) ** (365.0 / span) - 1) * 100, 2)
-    except Exception:
-        annualized = 0
+    # Annualized time-weighted return. Extrapolating a few days to a year is
+    # meaningless, so it needs at least a month of history.
+    span = (date.fromisoformat(perf[-1]['date']) - date.fromisoformat(perf[0]['date'])).days
+    annualized = None
+    if span >= 30:
+        annualized = round((perf[-1]['twr'] ** (365.0 / span) - 1) * 100, 2)
 
     # P&L by position: top 5 winners + bottom 5 losers (dedup when ≤10 holdings).
     ov = get_overview(lang) or {'holdings': []}
@@ -302,48 +306,32 @@ def get_analytics(lang='he'):
     weekday = [{'label': (w['label_en'] if lang == 'en' else w['label_he']), 'pct': w['avg_pct']}
                for w in get_historical_performance().get('by_day', [])]
 
-    # Benchmarks for the cumulative-return chart: portfolio vs S&P 500 / TA-125, each as
-    # cumulative % from the first available point (None-safe, aligned to snapshot dates).
-    dates = [s['date'] for s in eq]
-    try:
-        from app.analytics.benchmark_analytics import get_benchmark_data
-        bm = get_benchmark_data(dates)
-    except Exception:
-        bm = {}
-
-    def _cum_pct(raw):
-        base = next((v for v in raw if v), None)
-        return [None if (v is None or not base) else round((v / base - 1) * 100, 2) for v in raw]
-
-    benchmarks = {key: _cum_pct(bm.get(key) or [])
-                  for key in ('sp500', 'ta125', 'ta35', 'ndq', 'nikkei', 'kospi200', 'eurostoxx')}
-
     # Allocation over time, recolored to the Comet type palette (matches the donut).
     alloc_history = get_allocation_history()
 
     return {
         'summary': {
-            'total_return_pct': round(total_ret_pct, 2),
+            'total_return_pct': round(gain_pct(perf[-1]), 2),
             'annualized': annualized,
             'best_month': best_month,
             'worst_month': worst_month,
-            'max_drawdown': round(max_dd, 2),
+            'max_drawdown': drawdown['max'],
             'win_rate': win_rate,
         },
         'return_path': ret_path,
-        'benchmarks': benchmarks,
-        'drawdown_path': dd_path,
-        'monthly': monthly,
+        'drawdown': drawdown,
+        'monthly': month_avg,
         'pnl_by_pos': pnl_by_pos,
         'weekday': weekday,
         'alloc_history': alloc_history,
         'treemap': ov['holdings'],
-        'date_range': {'start': eq[0]['date'], 'end': eq[-1]['date']},
+        'date_range': {'start': perf[0]['date'], 'end': perf[-1]['date']},
     }
 
 
 def get_pnl_summary():
     """Get comprehensive P&L summary."""
+    portfolio = get_portfolio_value()
     snap = get_latest_snapshot()
     deposits = get_total_deposits()
     withdrawals = get_total_withdrawals()
@@ -364,7 +352,7 @@ def get_pnl_summary():
         'total_withdrawals': withdrawals,
         'net_invested': deposits - withdrawals,
         'total_dividends': get_total_dividends(),
-        'total_return': snap['total_market_value'] - (deposits - withdrawals),
+        'total_return': portfolio['unrealized_pnl'] if portfolio else 0,
     }
 
 
@@ -372,13 +360,11 @@ def get_allocation_history():
     """Return per-date security-type market value breakdown for stacked area chart.
 
     Built from the canonical per-day position source so the type values sum to the
-    snapshot's market value (and match the by-type daily chart). A cash band is
-    appended so the stack totals to portfolio equity.
+    snapshot's market value (and match the by-type daily chart).
 
-    Returns list of {date, stock, mutual_fund, etf, bond, other, cash} dicts.
+    Returns list of {date, stock, mutual_fund, etf, bond, other} dicts.
     """
     from app.analytics.series import daily_positions_by_type
-    cash_by_date = {s['date']: (s.get('cash_balance', 0) or 0) for s in list_snapshots()}
 
     result = []
     for row in daily_positions_by_type():
@@ -390,10 +376,6 @@ def get_allocation_history():
             'etf': v['etf'],
             'bond': v['bond'],
             'other': v['other'],
-            # Idle cash as its own band so the stack totals to portfolio equity.
-            # Floored at 0 for display — early periods with incomplete history
-            # may compute a slightly negative cash balance.
-            'cash': round(max(0.0, cash_by_date.get(row['date'], 0)), 2),
         })
 
     return result

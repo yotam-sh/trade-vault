@@ -1,0 +1,15 @@
+{%- macro about_money(n) -%}{{ currency_symbol }}{{ '{:,.2f}'.format(n or 0) }}{%- endmacro -%}
+{# Company info from Yahoo. Needs: yi (cached info dict). #}
+{% if yi and (yi.description_he or yi.description or yi.market_cap) %}
+<div class="tv-panel">
+  <div class="tv-panel-head"><div class="tv-panel-title">{{ t.position_about if t.position_about else 'About' }}</div></div>
+  <div class="tv-panel-body">
+    <div class="tv-stat-grid" style="grid-template-columns:repeat(2,1fr); margin-bottom:14px;">
+      {% if yi.fifty_two_week_high %}<div class="tv-stat"><span class="tv-overline">52W</span><span class="tv-num">{{ about_money(yi.fifty_two_week_low) }} – {{ about_money(yi.fifty_two_week_high) }}</span></div>{% endif %}
+      {% if yi.market_cap %}<div class="tv-stat"><span class="tv-overline">{{ t.position_mktcap if t.position_mktcap else 'Market cap' }}</span><span class="tv-num">{{ '{:,.0f}'.format(yi.market_cap) }}</span></div>{% endif %}
+    </div>
+    {% set desc = (yi.description_he if (lang == 'he' and yi.description_he) else yi.description) %}
+    {% if desc %}<p style="color:var(--text-secondary); font-size:var(--fs-sm); line-height:1.65;">{{ desc }}</p>{% endif %}
+  </div>
+</div>
+{% endif %}

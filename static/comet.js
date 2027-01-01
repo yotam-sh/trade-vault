@@ -142,6 +142,20 @@
 
   // ---- Number / money formatting -----------------------------------------
   var TV = window.TV = window.TV || {};
+
+  // Ask `url` for data a background job is still fetching. Calls `done(result)` once the
+  // server reports it is no longer pending; gives up quietly after about 30 seconds.
+  TV.poll = function (url, done) {
+    var tries = 0;
+    (function next() {
+      setTimeout(function () {
+        fetch(url, { credentials: 'same-origin' })
+          .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+          .then(function (r) { if (!r.pending) done(r); else if (++tries < 20) next(); })
+          .catch(function () {});
+      }, 1500);
+    })();
+  };
   TV.fmtMoney = function (n, symbol, decimals) {
     symbol = symbol == null ? '' : symbol;
     decimals = decimals == null ? 2 : decimals;

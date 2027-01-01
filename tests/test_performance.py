@@ -1,0 +1,193 @@
+"""The canonical performance series: money invested, gain, time-weighted return, drawdown."""
+
+import pytest
+
+from app.connection import get_db
+from app.settings import init_default_settings
+from app.holdings import add_holding
+from app.snapshots import create_snapshot
+from app.transactions import add_buy, add_sell, add_deposit, add_withdrawal, add_dividend
+from app.analytics.series import performance_series, monthly_returns, daily_changes, gain_pct
+from app.analytics.portfolio_analytics import get_analytics
+
+
+@pytest.fixture
+def hid():
+    get_db(); init_default_settings()
+    return add_holding(tase_id=1, tase_symbol='S', name_he='מניה', security_type='stock',
+                       currency='ILS', ticker='S.TA')
+
+
+def _snap(hid, date, shares, price, cost=None):
+    value = shares * price
+    positions = [{'holding_id': hid, 'ticker': 'S.TA', 'quantity': shares, 'market_value': value,
+                  'cost_basis': value if cost is None else cost, 'daily_pnl': 0, 'weight': 100}]
+    create_snapshot(date, total_market_value=value, total_cost_basis=positions[0]['cost_basis'],
+                    total_daily_pnl=0, positions=positions if shares else [])
+
+
+def _history(hid, prices, start_shares=10):
+    """Buy 10 shares at the first price, then one snapshot per (date, price)."""
+    dates = list(prices)
+    add_buy('S.TA', hid, dates[0], start_shares, prices[dates[0]])
+    for d in dates:
+        _snap(hid, d, start_shares, prices[d])
+
+
+def test_trades_at_market_price_do_not_change_gain(hid):
+    add_buy('S.TA', hid, '2026-03-02', 10, 100)
+    _snap(hid, '2026-03-02', 10, 100)
+    add_buy('S.TA', hid, '2026-03-03', 10, 100)
+    _snap(hid, '2026-03-03', 20, 100)
+    add_sell('S.TA', hid, '2026-03-04', 15, 100)
+    _snap(hid, '2026-03-04', 5, 100)
+    perf = performance_series()
+    assert [r['invested'] for r in perf] == [1000, 2000, 500]
+    assert [r['gain'] for r in perf] == [0, 0, 0]
+    assert [r['twr'] for r in perf] == [1, 1, 1]
+
+
+def test_deposits_and_withdrawals_do_not_move_anything(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 110})
+    before = performance_series()
+    add_deposit('2026-03-03', 99999)
+    add_withdrawal('2026-03-03', 5)
+    assert performance_series() == before
+
+
+def test_costs_and_dividends_count(hid):
+    add_buy('S.TA', hid, '2026-03-02', 10, 100, commission=5)
+    _snap(hid, '2026-03-02', 10, 100)
+    add_dividend('2026-03-03', 40, holding_id=hid, tax=10)
+    _snap(hid, '2026-03-03', 10, 100)
+    perf = performance_series()
+    assert [r['invested'] for r in perf] == [1005, 975]
+    assert perf[-1]['gain'] == 25            # +30 net dividend − 5 commission
+
+
+def test_selling_with_profit_keeps_the_profit(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 150})
+    add_sell('S.TA', hid, '2026-03-04', 10, 150)
+    _snap(hid, '2026-03-04', 0, 150)
+    last = performance_series()[-1]
+    assert last['value'] == 0 and last['gain'] == 500
+    assert last['invested'] == -500          # more came back than went in …
+    assert gain_pct(last) == pytest.approx(50)   # … so the % falls back to the TWR
+
+
+def test_time_weighted_return_ignores_added_money(hid):
+    add_buy('S.TA', hid, '2026-03-02', 10, 100)
+    _snap(hid, '2026-03-02', 10, 100)
+    _snap(hid, '2026-03-03', 10, 110)                    # +10%
+    add_buy('S.TA', hid, '2026-03-04', 90, 110)
+    _snap(hid, '2026-03-04', 100, 110)                   # ten times the money, no move
+    _snap(hid, '2026-03-05', 100, 99)                    # −10%
+    assert performance_series()[-1]['twr'] == pytest.approx(1.1 * 0.9)
+
+
+def test_backdated_trade_does_not_fake_a_loss(hid):
+    """A trade entered today for last week isn't in last week's snapshots. It must count
+    from the snapshot that shows the shares, not read as money lost in between."""
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 100})
+    add_buy('S.TA', hid, '2026-03-03', 5, 100)
+    _snap(hid, '2026-03-04', 15, 100)
+    assert [r['gain'] for r in performance_series()] == [0, 0, 0]
+
+
+def test_opening_position_without_a_buy_enters_at_cost(hid):
+    _snap(hid, '2026-03-02', 10, 120, cost=1000)
+    perf = performance_series()
+    assert perf[0]['invested'] == 1000 and perf[0]['gain'] == 200
+
+
+def test_snapshot_with_nan_value_is_skipped(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-04': 110})
+    _snap(hid, '2026-03-03', 10, float('nan'))
+    assert [r['date'] for r in performance_series()] == ['2026-03-02', '2026-03-04']
+    assert daily_changes()['2026-03-04']['daily_pnl'] == 100
+
+
+def test_month_is_measured_from_the_previous_month_end(hid):
+    """The first trading day of a month belongs to that month."""
+    _history(hid, {'2026-01-05': 100, '2026-01-30': 110, '2026-02-02': 121, '2026-02-27': 121})
+    assert monthly_returns() == [{'month': '2026-01', 'pct': 10.0}, {'month': '2026-02', 'pct': 10.0}]
+
+
+def test_monthly_chart_averages_by_calendar_month(hid):
+    _history(hid, {'2024-12-31': 100, '2025-01-31': 110, '2025-02-28': 110,
+                   '2025-12-31': 110, '2026-01-30': 132})
+    monthly = get_analytics('en')['monthly']
+    assert [m['label'] for m in monthly] == ['January', 'February', 'December']
+    assert monthly[0]['pct'] == 15.0          # (10% + 20%) / 2
+    assert monthly[0]['months'] == [{'year': '2025', 'pct': 10.0}, {'year': '2026', 'pct': 20.0}]
+    assert get_analytics('he')['monthly'][0]['label'] == 'ינואר'
+
+
+def test_drawdown_starts_at_the_last_peak(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 50, '2026-03-04': 120,
+                   '2026-03-05': 108, '2026-03-06': 114})
+    dd = get_analytics('en')['drawdown']
+    assert dd['peak_date'] == '2026-03-04'
+    assert [(p['date'], p['value']) for p in dd['path']] == [
+        ('2026-03-04', 0.0), ('2026-03-05', -10.0), ('2026-03-06', -5.0)]
+    assert dd['current'] == -5.0
+    assert dd['max'] == -50.0                 # the older, deeper fall stays in the summary
+
+
+def test_no_drawdown_path_at_a_new_high(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 90, '2026-03-04': 130})
+    dd = get_analytics('en')['drawdown']
+    assert dd['path'] == [] and dd['current'] == 0
+
+
+def test_annualized_needs_a_month_of_history(hid):
+    _history(hid, {'2026-03-02': 100, '2026-03-04': 110})
+    assert get_analytics('en')['summary']['annualized'] is None
+
+
+def test_potential_tax_uses_open_positions_only(hid):
+    from app.analytics.tax_calculator import compute_potential_tax
+    _history(hid, {'2026-03-02': 100})
+    add_sell('S.TA', hid, '2026-03-03', 5, 200)          # 500 profit, already realized
+    _snap(hid, '2026-03-03', 5, 200, cost=500)
+    tax = compute_potential_tax()
+    assert tax == {'unrealized_pnl': 500, 'potential_tax': 125.0}
+
+
+def test_benchmarks_never_wait_for_the_network(monkeypatch):
+    from app import background
+    from app.analytics import benchmark_analytics as bm
+    get_db(); init_default_settings()
+    jobs, fetched = [], []
+    monkeypatch.setattr(background, 'run_once', lambda key, func: jobs.append(func) or True)
+
+    def fake_fetch(symbol, start, end):
+        fetched.append(symbol)
+        return {} if symbol == '^KS200' else {'2026-03-02': 100.0, '2026-03-04': 110.0}
+
+    monkeypatch.setattr(bm, '_fetch_history', fake_fetch)
+    dates = ['2026-03-02', '2026-03-03', '2026-03-05']
+    assert bm.get_benchmark_returns(dates)['series']['sp500'] == [None, None, None]
+    assert fetched == [] and len(jobs) == 1
+
+    jobs.pop()()                                         # the background refresh
+    series = bm.get_benchmark_returns(dates)['series']
+    assert series['sp500'] == [0.0, 0.0, 10.0]
+    assert series['kospi200'] == [None, None, None]
+    assert jobs == []                                    # fresh, and the failure isn't retried yet
+
+
+def test_company_info_of_another_company_is_ignored(hid, monkeypatch):
+    from app.holdings import get_holding
+    from app.settings import set_setting
+    from app.utils import translation_service as ts
+    from app.yfinance_cache import get_company_info, get_yfinance_cache, upsert_yfinance_cache
+    set_setting('yfinance_map', {'1': 'S.TA'})
+    upsert_yfinance_cache(hid, {'symbol': 'AXTI', 'description': 'wrong', 'description_he': 'שגוי',
+                                'info_fetched_at': '2999-01-01'})
+    assert get_company_info(hid, 'S.TA') == {}
+    monkeypatch.setattr(ts, 'fetch_rich_info_from_yfinance',
+                        lambda s: {'symbol': s, 'description': 'right', 'info_fetched_at': '2999-01-01'})
+    ts.ensure_yfinance_info_cached(get_holding(hid))
+    stored = get_yfinance_cache(hid)
+    assert stored['description'] == 'right' and 'description_he' not in stored

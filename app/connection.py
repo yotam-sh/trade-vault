@@ -9,11 +9,13 @@ caches that all portfolios read.
 
 import os
 import atexit
+import itertools
 import threading
 import contextvars
 from contextlib import contextmanager
 from tinydb import TinyDB
 from tinydb.middlewares import CachingMiddleware
+from tinydb.table import Table
 
 from app.storage import AtomicJSONStorage
 
@@ -41,6 +43,46 @@ CHART_CACHE = 'chart_cache'  # derived chart payloads; safe to drop/rebuild
 # Open TinyDB instances and their last-seen mtimes, keyed by absolute file path.
 _instances = {}
 _mtimes = {}
+
+_open_serial = itertools.count(1)
+
+
+class _LockedTable(Table):
+    """Table whose writes are atomic across threads.
+
+    A TinyDB write is read-modify-write on the shared cache; without the lock a background
+    job and a request could each drop the other's change.
+    """
+
+    def insert(self, document):
+        with _db_lock:
+            return super().insert(document)
+
+    def insert_multiple(self, documents):
+        with _db_lock:
+            return super().insert_multiple(documents)
+
+    def _update_table(self, updater):
+        with _db_lock:
+            super()._update_table(updater)
+
+
+class _LockedTinyDB(TinyDB):
+    table_class = _LockedTable
+
+
+class _VersionedCache(CachingMiddleware):
+    """Write cache that counts writes, so derived results know when they are out of date."""
+
+    def __init__(self, storage_cls):
+        super().__init__(storage_cls)
+        self.opened = next(_open_serial)
+        self.writes = 0
+
+    def write(self, data):
+        self.writes += 1
+        super().write(data)
+
 
 # Active portfolio id for the current context; None => the default DB_PATH file.
 _active_pid = contextvars.ContextVar('active_portfolio_id', default=None)
@@ -96,9 +138,9 @@ def shared_db_path():
 
 def _open(db_path):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    _instances[db_path] = TinyDB(
+    _instances[db_path] = _LockedTinyDB(
         db_path,
-        storage=CachingMiddleware(AtomicJSONStorage),
+        storage=_VersionedCache(AtomicJSONStorage),
         ensure_ascii=False,
         indent=2,
         encoding='utf-8',
@@ -132,6 +174,16 @@ def get_db(path=None):
 def get_table(name):
     """Get a named table from the active portfolio's database."""
     return get_db().table(name)
+
+
+def data_revision():
+    """``(path, opened, writes)`` of the active portfolio's data; changes on every write.
+
+    ``opened`` changes when the file is reopened (e.g. replaced by a restore).
+    """
+    path = active_db_path()
+    storage = get_db(path).storage
+    return path, storage.opened, storage.writes
 
 
 def get_shared_db():

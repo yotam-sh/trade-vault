@@ -18,6 +18,19 @@ def get_yfinance_cache(holding_id):
     return results[0] if results else {}
 
 
+def get_company_info(holding_id, yfinance_symbol):
+    """Cached data for a holding, or {} when it describes a different company.
+
+    Old builds shared this cache between portfolios, so an entry can belong to another
+    portfolio's holding with the same id.
+    """
+    cached = get_yfinance_cache(holding_id)
+    cached_symbol = cached.get('symbol')
+    if cached_symbol and yfinance_symbol and cached_symbol.upper() != yfinance_symbol.upper():
+        return {}
+    return cached
+
+
 def upsert_yfinance_cache(holding_id, data):
     """Create or fully replace the yfinance cache entry for a holding."""
     table = get_table(YFINANCE_CACHE)
@@ -25,6 +38,5 @@ def upsert_yfinance_cache(holding_id, data):
     record = {'holding_id': holding_id, **data}
     existing = table.search(C.holding_id == holding_id)
     if existing:
-        table.update(record, C.holding_id == holding_id)
-    else:
-        table.insert(record)
+        table.remove(C.holding_id == holding_id)
+    table.insert(record)

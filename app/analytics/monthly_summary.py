@@ -2,28 +2,13 @@
 
 import calendar
 from datetime import date
-from app.snapshots import list_snapshots, get_latest_snapshot
 from app.transactions import list_transactions, get_total_deposits, get_total_withdrawals, get_total_dividends
-from app.utils.trading_calendar import is_non_trading_day
-
-
-def _non_trading_day_fn():
-    """Trading-calendar predicate for the active portfolio: TASE for ILS, NYSE otherwise."""
-    try:
-        from app.connection import current_portfolio_id
-        from app import portfolios
-        cur = (portfolios.get_currency(current_portfolio_id()) or 'ILS').upper()
-    except Exception:
-        cur = 'ILS'
-    if cur == 'ILS':
-        return is_non_trading_day
-    from app.utils.trading_calendar import is_us_non_trading_day
-    return is_us_non_trading_day
+from app.utils.trading_calendar import active_non_trading_day_fn
 
 
 def _count_trading_days(year, month):
     """Count trading days in a month for the active portfolio's market calendar."""
-    not_trading = _non_trading_day_fn()
+    not_trading = active_non_trading_day_fn()
     _, num_days = calendar.monthrange(year, month)
     return sum(
         1 for day in range(1, num_days + 1)
@@ -32,74 +17,43 @@ def _count_trading_days(year, month):
 
 
 def _compute_monthly_summaries():
-    """Compute monthly summaries on-the-fly from portfolio snapshots.
+    """Compute monthly summaries on-the-fly from the canonical performance series.
 
-    Groups snapshots by month, computes balance and cost-change metrics,
-    and flags months with incomplete trading-day coverage.
+    ``cost_change_*`` is the total return on the money invested in securities up to
+    month-end; ``monthly_standalone_pct`` is that month's own (time-weighted) return.
+    Months with incomplete trading-day coverage are flagged.
     """
-    snapshots = list_snapshots()
-    if not snapshots:
+    from app.analytics.series import performance_series, gain_pct, monthly_returns
+
+    perf = performance_series()
+    if not perf:
         return []
 
-    deposits = list_transactions(type_='deposit')
-    deposits.sort(key=lambda d: d['date'])
-    withdrawals = list_transactions(type_='withdrawal')
-    withdrawals.sort(key=lambda d: d['date'])
-
-    # Group snapshots by YYYY-MM
     by_month = {}
-    for snap in snapshots:
-        month_key = snap['date'][:7]
-        by_month.setdefault(month_key, []).append(snap)
+    for row in perf:
+        by_month.setdefault(row['date'][:7], []).append(row)
 
     result = []
-    prev_balance = None
-    prev_cum_deposits = 0
-    prev_cum_withdrawals = 0
-    for month_key in sorted(by_month):
-        month_snaps = sorted(by_month[month_key], key=lambda s: s['date'])
-        last_snap = month_snaps[-1]
-
-        # Cumulative net invested up to end of this month
-        cum_deposits = sum(
-            d['total_amount'] for d in deposits if d['date'] <= last_snap['date']
-        )
-        cum_withdrawals = sum(
-            w['total_amount'] for w in withdrawals if w['date'] <= last_snap['date']
-        )
-        net_invested = cum_deposits - cum_withdrawals
-
-        balance = last_snap['total_market_value']
-        cost_change_ils = balance - net_invested if net_invested else 0
-        cost_change_pct = cost_change_ils / net_invested if net_invested else 0
-
-        # Standalone monthly return (adjusted for cash flows in the month)
-        month_deposits = cum_deposits - prev_cum_deposits
-        month_withdrawals = cum_withdrawals - prev_cum_withdrawals
-        net_flow = month_deposits - month_withdrawals
-        if prev_balance:
-            standalone_pct = (balance - prev_balance - net_flow) / prev_balance
-        else:
-            standalone_pct = cost_change_pct  # first month: no prior balance
-        prev_balance = balance
-        prev_cum_deposits = cum_deposits
-        prev_cum_withdrawals = cum_withdrawals
+    for ret in monthly_returns(perf):
+        month_key = ret['month']
+        rows = by_month[month_key]
+        last = rows[-1]
 
         # Trading day completeness
         year, month = int(month_key[:4]), int(month_key[5:7])
         expected = _count_trading_days(year, month)
-        actual = len(month_snaps)
+        actual = len(rows)
 
         today = date.today()
         is_current_month = (year == today.year and month == today.month)
         is_partial = is_current_month or (actual < expected * 0.8)
 
         result.append({
-            'date': last_snap['date'],
-            'balance': round(balance, 2),
-            'cost_change_ils': round(cost_change_ils, 2),
-            'cost_change_pct': cost_change_pct,
-            'monthly_standalone_pct': standalone_pct,
+            'date': last['date'],
+            'balance': last['value'],
+            'cost_change_ils': last['gain'],
+            'cost_change_pct': gain_pct(last) / 100,
+            'monthly_standalone_pct': ret['pct'] / 100,
             'is_partial': is_partial,
             'trading_days': actual,
             'expected_days': expected,
@@ -180,18 +134,14 @@ def get_transaction_summary():
     """
     total_deposits = get_total_deposits()
     total_withdrawals = get_total_withdrawals()
-    net_invested = round(total_deposits - total_withdrawals, 2)
-
-    snap = get_latest_snapshot()
-    current_value = snap['total_market_value'] if snap else 0
-
-    cost_change_ils = round(current_value - net_invested, 2)
-    cost_change_pct = (cost_change_ils / net_invested) if net_invested else 0
+    from app.analytics.portfolio_analytics import get_portfolio_value
+    portfolio = get_portfolio_value() or {}
 
     return {
         'total_deposits': total_deposits,
+        'total_withdrawals': total_withdrawals,
         'total_dividends': get_total_dividends(),
-        'net_invested': net_invested,
-        'cost_change_ils': cost_change_ils,
-        'cost_change_pct': cost_change_pct,
+        'net_invested': portfolio.get('total_cost', 0),
+        'cost_change_ils': portfolio.get('unrealized_pnl', 0),
+        'cost_change_pct': portfolio.get('unrealized_pnl_pct', 0) / 100,
     }

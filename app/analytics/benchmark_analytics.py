@@ -1,17 +1,13 @@
-"""Benchmark index data for portfolio comparison overlays.
+"""Benchmark index prices for the cumulative-return comparison.
 
-Fetches TA-125 and TA-35 historical closing prices from Yahoo Finance and
-caches them in the settings table to avoid a live HTTP call on every page load.
-Cache TTL: 24 hours.
-
-The returned series are aligned to the portfolio snapshot dates and normalised
-so that the first data-point equals the portfolio value on that same date.
-This lets both series share the same Y-axis and makes the comparison
-meaningful: "what would my portfolio be worth today if I had invested in the
-index instead?"
+Closing prices come from Yahoo Finance and are kept in the shared store (market facts, the
+same for every portfolio). Reading never touches the network: callers get what is stored,
+and when that is old or doesn't cover the requested dates a background job refreshes it.
+Each index is refreshed on its own, so one that fails keeps its last good prices.
 """
 
-from datetime import datetime, timedelta
+from bisect import bisect_right
+from datetime import datetime, timedelta, timezone
 
 _SYMBOLS = {
     'ta125':     '^TA125.TA',
@@ -23,12 +19,24 @@ _SYMBOLS = {
     'eurostoxx': '^STOXX50E',  # EURO STOXX 50
 }
 
-_CACHE_TTL_HOURS = 24
-_SETTINGS_KEY = 'benchmark_cache_v4'  # bumped when the index set/symbols change
+_REFRESH_AFTER = timedelta(hours=24)
+_RETRY_AFTER = timedelta(hours=1)     # after a failed fetch
+_SETTINGS_KEY = 'benchmark_cache_v5'  # {index: {prices, start, fetched_at | failed_at}}
+_JOB = 'benchmarks'
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _age(stamp):
+    try:
+        return _now() - datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return timedelta.max
 
 
 def _load_cache():
-    # Benchmark indices are market facts — shared across all portfolios.
     from app.settings import get_shared_setting
     return get_shared_setting(_SETTINGS_KEY) or {}
 
@@ -39,89 +47,78 @@ def _save_cache(data):
 
 
 def _fetch_history(symbol, start_date, end_date):
-    """Fetch daily closing prices from yfinance. Returns {date_str: close} dict."""
+    """Fetch daily closing prices from yfinance. Returns {date_str: close}, {} on failure."""
     try:
         import yfinance as yf
-        ticker = yf.Ticker(symbol)
-        hist = ticker.history(start=start_date, end=end_date, interval='1d', auto_adjust=True)
-        if hist.empty:
-            return {}
+        hist = yf.Ticker(symbol).history(start=start_date, end=end_date, interval='1d',
+                                         auto_adjust=True)
         result = {}
         for ts, row in hist.iterrows():
-            date_str = ts.strftime('%Y-%m-%d')
             close = row.get('Close')
             if close is not None and close == close:  # NaN check
-                result[date_str] = round(float(close), 4)
+                result[ts.strftime('%Y-%m-%d')] = round(float(close), 4)
         return result
     except Exception:
         return {}
 
 
+def _needs_refresh(entry, start):
+    entry = entry or {}
+    if _age(entry.get('failed_at')) < _RETRY_AFTER:
+        return False
+    return start < entry.get('start', '9999') or _age(entry.get('fetched_at')) > _REFRESH_AFTER
+
+
+def refresh_benchmarks(start):
+    """Fetch every index that is stale or starts later than ``start``, and store them."""
+    cache = dict(_load_cache())
+    end = (_now() + timedelta(days=1)).strftime('%Y-%m-%d')  # end is exclusive
+    for key, symbol in _SYMBOLS.items():
+        entry = cache.get(key) or {}
+        if not _needs_refresh(entry, start):
+            continue
+        since = min(start, entry.get('start', start))
+        prices = _fetch_history(symbol, since, end)
+        if prices:
+            cache[key] = {'prices': prices, 'start': since, 'fetched_at': _now().isoformat()}
+        else:
+            cache[key] = {**entry, 'failed_at': _now().isoformat()}
+    _save_cache(cache)
+
+
+def _align(prices, dates):
+    """Price on each date, or the last one before it (markets close on different days)."""
+    known = sorted(prices)
+    out = []
+    for d in dates:
+        i = bisect_right(known, d)
+        out.append(prices[known[i - 1]] if i else None)
+    return out
+
+
 def get_benchmark_data(snapshot_dates):
-    """Return benchmark series aligned and normalised to the portfolio snapshots.
+    """Stored closing prices aligned to ``snapshot_dates`` (sorted ISO dates), per index.
 
-    Args:
-        snapshot_dates: list of ISO date strings from the portfolio snapshots,
-                        sorted ascending.
-
-    Returns:
-        {
-          'ta125': [float|None, ...],   # one value per snapshot_date, or None
-          'ta35':  [float|None, ...],
-        }
-        Values are normalised so the first non-None value equals the portfolio
-        market value on that date — but since we don't have the portfolio value
-        here, we return the *raw* scaled series (normalised to 1.0 at first
-        available date).  The caller scales to the portfolio start value in JS.
-
-    Returns empty series on yfinance failure.
+    Never waits for the network; see ``get_benchmark_returns`` for the refresh status.
     """
-    if not snapshot_dates:
-        return {k: [] for k in _SYMBOLS}
-
-    start = snapshot_dates[0]
-    # Fetch a day beyond the last snapshot so end_date is inclusive
-    try:
-        end_dt = datetime.strptime(snapshot_dates[-1], '%Y-%m-%d') + timedelta(days=1)
-        end = end_dt.strftime('%Y-%m-%d')
-    except ValueError:
-        end = snapshot_dates[-1]
-
-    now_str = datetime.utcnow().isoformat()
     cache = _load_cache()
-    cache_valid = False
+    if snapshot_dates and any(_needs_refresh(cache.get(k), snapshot_dates[0]) for k in _SYMBOLS):
+        from app.background import run_once
+        start = snapshot_dates[0]
+        run_once(_JOB, lambda: refresh_benchmarks(start))
+    return {k: _align((cache.get(k) or {}).get('prices') or {}, snapshot_dates) for k in _SYMBOLS}
 
-    if (cache.get('start') == start and cache.get('end') == end
-            and all(k in cache for k in _SYMBOLS)):  # refetch if a new index was added
-        fetched_at = cache.get('fetched_at', '')
-        if fetched_at:
-            try:
-                age_h = (datetime.utcnow() - datetime.fromisoformat(fetched_at)).total_seconds() / 3600
-                cache_valid = age_h < _CACHE_TTL_HOURS
-            except (ValueError, TypeError):
-                pass
 
-    if not cache_valid:
-        new_cache = {'start': start, 'end': end, 'fetched_at': now_str}
-        for key, symbol in _SYMBOLS.items():
-            new_cache[key] = _fetch_history(symbol, start, end)
-        _save_cache(new_cache)
-        cache = new_cache
+def get_benchmark_returns(snapshot_dates):
+    """``{'series': {index: [cumulative % | None]}, 'pending': bool}``.
 
-    result = {}
-    for key in _SYMBOLS:
-        prices = cache.get(key) or {}
-        # Align: for each snapshot date, find the closest available price
-        # (markets may be closed on days the portfolio has a snapshot, e.g. holidays)
-        series = []
-        sorted_dates = sorted(prices.keys())
-        for snap_date in snapshot_dates:
-            if snap_date in prices:
-                series.append(prices[snap_date])
-            else:
-                # Find the most recent available price before this date
-                prev = [d for d in sorted_dates if d <= snap_date]
-                series.append(prices[prev[-1]] if prev else None)
-        result[key] = series
-
-    return result
+    Each series starts at 0% on the first snapshot date, like the portfolio's own line.
+    ``pending`` means a refresh is running and a later call will have newer data.
+    """
+    from app.background import is_running
+    series = {}
+    for key, raw in get_benchmark_data(snapshot_dates).items():
+        base = next((v for v in raw if v), None)
+        series[key] = [None if (v is None or not base) else round((v / base - 1) * 100, 2)
+                       for v in raw]
+    return {'series': series, 'pending': is_running(_JOB)}

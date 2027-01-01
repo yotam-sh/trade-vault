@@ -20,13 +20,6 @@ def reconcile(tolerance=1.0):
             issues.append(('error', date,
                            f'positions sum {pos_sum} != total_market_value {mv}'))
 
-        cash = snap.get('cash_balance')
-        equity = snap.get('total_equity')
-        if cash is not None and equity is not None:
-            if abs(equity - (mv + cash)) > 0.01:
-                issues.append(('error', date,
-                               f'total_equity {equity} != market_value+cash {round(mv + cash, 2)}'))
-
     # Open-lot shares vs current position quantity (per holding) on the latest snapshot.
     # 'warn' only: positions seeded from morning-balance imports can legitimately lack
     # tax lots (no buy transactions on record).

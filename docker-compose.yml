@@ -13,6 +13,9 @@ services:
     restart: "no"
 
   tradevault:
+    # Built by GitHub Actions (.github/workflows/image.yml). Set TRADEVAULT_TAG in .env to
+    # pin or roll back. To run local changes instead: docker compose up -d --build
+    image: ghcr.io/yotam-sh/trade-vault:${TRADEVAULT_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile

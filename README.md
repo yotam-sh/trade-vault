@@ -15,15 +15,15 @@ Created with Claude Code.
 - **Quick-Add drawer** — record a buy, sell, deposit, or withdrawal from anywhere via the **Add** button in the top bar, with a live symbol search and a running total. No file needed.
 - **Daily portfolio snapshots** — import daily holdings from brokerage exports; value changes are tracked over time.
 - **FIFO tax lots** — automatic cost-basis tracking using First-In-First-Out for capital gains.
-- **Trade interpolation** — position changes between daily snapshots are detected and inferred as buy/sell transactions (new positions, closed positions, and partial buys/sells on existing positions). Idle cash released by sales is extracted automatically so it shows up in portfolio value.
+- **Trade interpolation** — position changes between daily snapshots are detected and inferred as buy/sell transactions (new positions, closed positions, and partial buys/sells on existing positions).
 - **Price refresh with history backfill** — the refresh button fetches current prices and **backfills missing daily history** for each holding; a background scheduler keeps recent history current.
 - **Deduplication** — SHA-256 file hashing prevents re-importing the same file; holdings are deduplicated by TASE ID.
 
 ### The four sections
-- **Overview** (`/`) — total value, an equity-vs-net-invested value chart with deposit markers, a KPI strip (cost, cost change, realized YTD, all-time realized P/L, idle cash), an allocation-by-type donut, today's movers, and a holdings preview. Portfolio value includes idle cash.
-- **Analytics** (`/analytics`) — cumulative return vs **seven optional benchmark indices** (S&P 500, Nasdaq-100, TA-125, TA-35, Nikkei 225, KOSPI 200, EURO STOXX 50 — sourced via yfinance, default set toggleable), monthly return, drawdown from peak, P&L by position, average return by weekday, allocation over time, and a **Portfolio Map treemap** grouped by security type.
+- **Overview** (`/`) — total value, a value-vs-net-invested chart with deposit markers, a KPI strip (net invested, total return, realized YTD, all-time realized P/L), an allocation-by-type donut, today's movers, and a holdings preview. Portfolio value is the market value of the securities; cash is not tracked.
+- **Analytics** (`/analytics`) — cumulative return vs **seven optional benchmark indices** (S&P 500, Nasdaq-100, TA-125, TA-35, Nikkei 225, KOSPI 200, EURO STOXX 50 — sourced via yfinance, default set toggleable), average return by calendar month, drawdown since the last peak (empty at an all-time high), P&L by position, average return by weekday, allocation over time, and a **Portfolio Map treemap** grouped by security type.
 - **Holdings** (`/positions`) — open and closed positions, **grouped by security type** with group subtotals. Columns are **sortable within each group** (group headers stay put), with live search. Clicking a row opens a **position deep-dive drawer** (value, P&L, mini price chart, FIFO lots, link to the full position page).
-- **Activity** (`/activity`) — a unified timeline of buys, sells, deposits, withdrawals, and dividends with type-filter chips. Interpolated/importer-derived trades carry an **auto** badge. A single master **Edit** toggle reveals per-row pencils; each opens an inline editor to correct the trade **price** (recomputes the total, replays FIFO lots, and heals cash) or **delete** the trade.
+- **Activity** (`/activity`) — a unified timeline of buys, sells, deposits, withdrawals, and dividends with type-filter chips. Interpolated/importer-derived trades carry an **auto** badge. A single master **Edit** toggle reveals per-row pencils; each opens an inline editor to correct the trade **price** (recomputes the total, and replays FIFO lots) or **delete** the trade.
 
 ### Analytics & accounting
 - **Self-contained metrics** — net invested, cost change, realized/unrealized P&L, and tax estimates are computed from live DB data; no brokerage-specific file is required after initial import.
@@ -98,8 +98,8 @@ The UI is organized into **four primary sections** (top nav, and a bottom nav on
 
 | Section | URL | Description |
 |---------|-----|-------------|
-| **Overview** | `/` | Total value, equity-vs-net-invested value chart (deposit markers), KPI strip (cost, cost change, realized YTD, all-time realized P/L, idle cash), allocation-by-type donut, today's movers, holdings preview, and the daily-file upload form |
-| **Analytics** | `/analytics` | Cumulative return vs 7 optional benchmark indices, monthly return, drawdown from peak, P&L by position, average return by weekday, allocation over time, and the Portfolio Map treemap (grouped by type) |
+| **Overview** | `/` | Total value, value-vs-net-invested chart (deposit markers), KPI strip (net invested, total return, realized YTD, all-time realized P/L), allocation-by-type donut, today's movers, holdings preview, and the daily-file upload form |
+| **Analytics** | `/analytics` | Cumulative return vs 7 optional benchmark indices, average return by month, drawdown since the last peak, P&L by position, average return by weekday, allocation over time, and the Portfolio Map treemap (grouped by type) |
 | **Holdings** | `/positions` | Open + closed positions grouped by security type with subtotals; sortable-within-group columns; search; row click opens the position deep-dive drawer |
 | **Activity** | `/activity` | Unified timeline of buys/sells/deposits/withdrawals/dividends with filter chips; master Edit toggle → inline price edit + delete for trades (auto badge on interpolated ones) |
 
@@ -132,7 +132,7 @@ Each portfolio is its own database file under `db/`. Switch the active portfolio
 
 All file imports use the **upload form on the Overview page** (`/`): pick the import type, choose one or more files, set the date, and submit.
 
-- **Daily portfolio** — a brokerage daily export (IBI `.xlsx`, or a US `.csv`). Creates/updates holdings, records per-security daily prices, and writes a portfolio snapshot. Position changes vs. the previous day are auto-interpolated into buy/sell transactions, and idle cash released by sales is captured. The import is rejected if zero rows parse or the day's total deviates more than 50% from the previous snapshot — tick **Override deviation guard** to force it.
+- **Daily portfolio** — a brokerage daily export (IBI `.xlsx`, or a US `.csv`). Creates/updates holdings, records per-security daily prices, and writes a portfolio snapshot. Position changes vs. the previous day are auto-interpolated into buy/sell transactions. The import is rejected if zero rows parse or the day's total deviates more than 50% from the previous snapshot — tick **Override deviation guard** to force it.
 - **Trades** — individual trade order files (`DDMMYYYY.xlsx`); creates buy/sell transactions.
 - **Morning balance** — historic morning-balance files (`DDMMYYYY.xlsx`); computes daily P&L from consecutive-day comparisons (quantity-aware), skipping TASE weekends and Israeli holidays.
 
@@ -140,7 +140,7 @@ All file imports use the **upload form on the Overview page** (`/`): pick the im
 
 ### Maintenance (Settings → Maintenance)
 
-- **Data Health** — *reconcile* (verifies each snapshot's positions sum to its market value, `total_equity = market_value + cash`, and open tax-lot shares match positions) and *rebuild tax lots* (FIFO replay from the ledger; clears orphan/duplicate lots).
+- **Data Health** — *reconcile* (verifies each snapshot's positions sum to its market value, and open tax-lot shares match positions) and *rebuild tax lots* (FIFO replay from the ledger; clears orphan/duplicate lots; positions received without a buy, such as share conversions, are kept).
 - **Data & Integrations** — *sync active holdings*, *repair morning-balance*, *repair interpolated trades* (optional from-date), *rebuild daily history*, *refresh Yahoo Finance data*, *check for outdated packages*, *upgrade all packages*, and the TASE name refresh.
 - **Login & Security** — set up / disable per-session TOTP login (see below).
 
@@ -156,7 +156,7 @@ The data is plain files on the db volume, so you can always recover by hand:
 
 - **Locked out of login (TOTP)** — delete `db/auth.json` on the volume to clear the configured secret (the gate disables when no secret is set), or set/replace the `TOTP_SECRET` environment variable and restart, then set login up again from the Maintenance page.
 - **App won't boot / corrupted DB** — restore a backup by replacing `db/db.json` (or the relevant per-portfolio file) on the volume with a known-good copy (exports live in `db/imports/`), then restart. Each portfolio is a single TinyDB JSON file.
-- **Stuck dependencies after an upgrade** — in Docker, rebuild the image (the durable path); on a bare-metal install, run `pip install --upgrade -r requirements.txt` in the app's environment.
+- **Stuck dependencies after an upgrade** — in Docker, update to the newest image (the durable path); on a bare-metal install, run `pip install --upgrade -r requirements.txt` in the app's environment.
 
 ## Project Structure
 
@@ -166,6 +166,7 @@ TradeVault/
 ├── requirements.txt        # Python dependencies
 ├── Dockerfile              # Container image (python:3.12-slim, Gunicorn)
 ├── docker-compose.yml      # Compose stack with named volumes
+├── .github/workflows/      # Tests + image publishing to GitHub Container Registry
 ├── .env.example            # Environment variable template
 ├── app/
 │   ├── connection.py       # TinyDB singleton, per-portfolio DB routing & table constants
@@ -188,7 +189,7 @@ TradeVault/
 │   ├── export.py           # Excel/CSV export for all views
 │   ├── db_backup.py        # Database export/import + schema migration
 │   ├── analytics/          # Modular analytics layer
-│   │   ├── portfolio_analytics.py   # Overview/portfolio value, P&L, movers, idle cash
+│   │   ├── portfolio_analytics.py   # Overview/portfolio value, P&L, movers
 │   │   ├── trade_analytics.py       # Activity timeline, trade & closed-position history
 │   │   ├── benchmark_analytics.py   # 7-index benchmark series (yfinance, cached)
 │   │   ├── daily_analytics.py       # Daily summary & detail views
@@ -260,7 +261,7 @@ Brokerage exports (IBI .xlsx / US .csv)  +  Quick-Add (web)
 │                   │───▶ daily_prices     (per-security per-day)
 │                   │───▶ snapshots        (portfolio totals)
 │                   │───▶ tax_lots         (FIFO cost basis)
-│                   │───▶ transactions     (interpolated buys/sells, idle cash)
+│                   │───▶ transactions     (interpolated buys/sells)
 │                   │
 │  trade files /    │
 │  Quick-Add  ──────┼───▶ transactions     (buy/sell/deposit/withdraw/dividend)
@@ -338,10 +339,16 @@ The compose file mounts two named volumes:
 - `tradevault_db` → `/data/db` (the TinyDB databases; `DB_PATH=/data/db/db.json`)
 - `tradevault_data` → `/app/data` (your import files)
 
-To update to a newer image:
+GitHub Actions tests every push to `main` and the `version_*` branches, then publishes the image to GitHub Container Registry as `ghcr.io/yotam-sh/trade-vault`. Compose downloads that image, so the server doesn't build anything.
+
+To update to the newest image:
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+To pin or roll back, set `TRADEVAULT_TAG` in `.env` to a release (`1.0.4`) or a commit (`sha-abc1234`). To run local code changes instead, use `docker compose up -d --build`.
+
+> A new package on GitHub starts private. Make it public in its package settings, or sign in on the server with `docker login ghcr.io` and a token that has `read:packages`.
 
 > **Note:** Gunicorn runs with `--workers 1` because TinyDB's `CachingMiddleware` is not safe for concurrent writes across multiple worker processes.
 
@@ -365,9 +372,10 @@ Use TrueNAS → Apps → Custom App, or SSH into the server and run `docker comp
 - **UI layer**: The UI is built on `static/comet.css` (themeable CSS custom properties, RTL/LTR-aware) and `static/comet.js` (group-aware sortable tables, table search, filter chips, the position and Quick-Add drawers). Icons are inline lucide SVGs via the `tv_icon(name, size)` Jinja global from `app/icons.py`.
 - **Multi-portfolio routing**: `app/connection.py` resolves the active portfolio (session-scoped) to its TinyDB file; `app/portfolios.py` manages the registry and per-portfolio currency. Market-data tables (price cache, TASE map, benchmark cache) are shared; all account data is per-portfolio.
 - **Group-aware sorting**: `comet.js` `wireSortable` partitions a table's rows into segments delimited by `.tv-group-row` markers and sorts each segment's data rows independently, so grouped Holdings tables sort *within* each security-type group while the group headers stay in place. Flat (ungrouped) tables are a single segment.
-- **Activity price editing**: The Activity timeline reuses the existing `update_transaction_price` / `delete_transaction` endpoints (`/api/transactions/<id>/update-price` and `/delete`). Editing a price recomputes the total, replays FIFO lots, and repairs cash via `recompute_after_trade_change`; editing an interpolated price promotes its `source` to manual.
-- **Idle cash**: Cash released by sales detected during daily import is captured so portfolio value (equity) reflects it; the Overview includes idle cash in total equity.
-- **Benchmarks**: `benchmark_analytics.py` fetches seven indices (TA-125, TA-35, S&P 500 `^GSPC`, Nasdaq-100 `^NDX`, Nikkei 225 `^N225`, KOSPI 200 `^KS200`, EURO STOXX 50 `^STOXX50E`) via yfinance, cached in settings with a TTL; the cache key is versioned and refetches when the index set changes.
+- **Activity price editing**: The Activity timeline reuses the existing `update_transaction_price` / `delete_transaction` endpoints (`/api/transactions/<id>/update-price` and `/delete`). Editing a price recomputes the total, replays FIFO lots, and refreshes snapshots via `recompute_after_trade_change`; editing an interpolated price promotes its `source` to manual.
+- **Performance (no cash)**: `app/analytics/series.py::performance_series()` is the single source for value, invested, gain and return. Value = market value of the securities. Invested = buys − sells (with commissions) − net dividends. Gain = value − invested. Returns over time are time-weighted, so adding or withdrawing money does not move them. Deposits and withdrawals are only listed, never counted. A trade counts from the first snapshot that shows its shares.
+- **Page speed**: `chart_cache.py` keeps page data in memory and drops it on any database write. Benchmarks and the position page's Yahoo data refresh in the background (`background.py`); pages never wait for the network.
+- **Benchmarks**: `benchmark_analytics.py` fetches seven indices (TA-125, TA-35, S&P 500 `^GSPC`, Nasdaq-100 `^NDX`, Nikkei 225 `^N225`, KOSPI 200 `^KS200`, EURO STOXX 50 `^STOXX50E`) via yfinance, cached in settings and refreshed per index in the background.
 - **Name source isolation**: Each of the six name fields has exactly one writer — `name_he` on IBI import, `name_tase_he`/`name_tase_en` by TASE API calls, `name_yf_long`/`name_yf_short` via the explicit yfinance review workflow, and `name_en` via the name edit panel. No page visit or background task writes a name field without user intent.
 - **Display preferences**: The `display_name_prefs` setting stores per-language dicts mapping context IDs (e.g. `positions_open_name`, `daily_details_symbol`) to a name/symbol field key, injected into templates via a context processor and cached in `flask.g` per request. Defaults are language-aware.
 - **Data enrichment**: `utils/data_enrichment.py` adds all six name fields plus `symbol` (Hebrew TASE symbol), `symbol_en` (English TASE symbol), and `ticker` to query results so display-preference lookups work everywhere.

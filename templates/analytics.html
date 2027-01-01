@@ -1,7 +1,6 @@
 {% extends 'base.html' %}
 {% set sym = currency_symbol %}
 {% block title %}{{ t.nav_analytics if t.nav_analytics else t.nav_graphs }} · TradeVault{% endblock %}
-{% block head %}<script src="https://cdn.jsdelivr.net/npm/d3-hierarchy@3/dist/d3-hierarchy.min.js"></script>{% endblock %}
 
 {% macro pct(n) -%}{{ '{:+.2f}'.format(n or 0) }}%{%- endmacro %}
 
@@ -11,8 +10,7 @@
   ('etf', t.alloc_etf if t.alloc_etf else 'ETFs', '#5cc8ff'),
   ('mutual_fund', t.alloc_fund if t.alloc_fund else 'Funds', '#ff9d6b'),
   ('bond', t.alloc_bond if t.alloc_bond else 'Bonds', '#46cf83'),
-  ('other', t.alloc_other if t.alloc_other else 'Other', '#f0ab3e'),
-  ('cash', t.alloc_cash if t.alloc_cash else 'Cash', '#756a8c')
+  ('other', t.alloc_other if t.alloc_other else 'Other', '#f0ab3e')
 ] %}
 
 {% block content %}
@@ -41,14 +39,14 @@
   {% for label, val, signed in cards %}
   <div class="tv-panel">
     <div class="tv-overline">{{ label }}</div>
-    <div class="tv-kpi-val {{ ('pos' if val >= 0 else 'neg') if signed else '' }}">{{ pct(val) if signed else ('{:.1f}%'.format(val)) }}</div>
+    <div class="tv-kpi-val {{ ('pos' if val >= 0 else 'neg') if (signed and val is not none) else '' }}">{{ '—' if val is none else (pct(val) if signed else '{:.1f}%'.format(val)) }}</div>
   </div>
   {% endfor %}
 </div>
 
 {# ---- Cumulative return vs benchmarks ---- #}
 <div class="tv-panel" style="margin-bottom:16px;">
-  <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_cumulative if t.an_cumulative else 'Cumulative return' }} <span class="muted" style="font-weight:400;">(%)</span></div></div>
+  <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_cumulative }} <span class="muted" style="font-weight:400;">· {{ t.an_cumulative_note }}</span></div></div>
   <div class="tv-panel-body">
     <div class="tv-chips" id="an-bench-chips" style="margin-bottom:12px;"></div>
     <div style="height:260px;"><canvas id="an-return"></canvas></div>
@@ -59,12 +57,15 @@
 {# ---- Monthly | Drawdown ---- #}
 <div class="tv-grid-2" style="margin-bottom:16px;">
   <div class="tv-panel">
-    <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_monthly if t.an_monthly else 'Monthly return' }} <span class="muted" style="font-weight:400;">(%)</span></div></div>
+    <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_monthly }} <span class="muted" style="font-weight:400;">(%)</span></div></div>
     <div class="tv-panel-body"><div style="height:220px;"><canvas id="an-monthly"></canvas></div></div>
   </div>
   <div class="tv-panel">
-    <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_drawdown if t.an_drawdown else 'Drawdown from peak' }} <span class="muted" style="font-weight:400;">· {{ pct(a.summary.max_drawdown) }}</span></div></div>
-    <div class="tv-panel-body"><div style="height:220px;"><canvas id="an-drawdown"></canvas></div></div>
+    <div class="tv-panel-head"><div class="tv-panel-title">{{ t.an_drawdown }}{% if a.drawdown.path %} <span class="muted" style="font-weight:400;">· <bdi dir="ltr">{{ pct(a.drawdown.current) }}</bdi> {{ t.an_drawdown_since.format(date=a.drawdown.peak_date|format_date(lang)) }}</span>{% endif %}</div></div>
+    <div class="tv-panel-body">
+      {% if a.drawdown.path %}<div style="height:220px;"><canvas id="an-drawdown"></canvas></div>
+      {% else %}<div class="tv-chart-empty" style="height:220px;">{{ tv_icon('trending-up', 22) }}<span>{{ t.an_drawdown_none }}</span></div>{% endif %}
+    </div>
   </div>
 </div>
 
@@ -109,10 +110,11 @@
 
 {% block scripts %}
 {% if a %}
+<script src="https://cdn.jsdelivr.net/npm/d3-hierarchy@3.1.3/dist/d3-hierarchy.min.js"></script>
 <script>
 (function () {
   var css = TV.css, sym = {{ currency_symbol|tojson }};
-  var ret = {{ a.return_path|tojson }}, bench = {{ a.benchmarks|tojson }}, dd = {{ a.drawdown_path|tojson }},
+  var ret = {{ a.return_path|tojson }}, bench = {{ bench.series|tojson }}, dd = {{ a.drawdown.path|tojson }},
       monthly = {{ a.monthly|tojson }}, pnlpos = {{ a.pnl_by_pos|tojson }},
       weekday = {{ a.weekday|tojson }}, alloc = {{ a.alloc_history|tojson }};
   var pos = css('--positive'), neg = css('--negative'), acc = css('--accent'),
@@ -177,18 +179,33 @@
     refreshRetLegend();
   });
   refreshRetLegend();
+  {% if bench.pending %}
+  // Index prices are being refreshed in the background; redraw when they arrive.
+  TV.poll('/api/benchmarks', function (r) {
+    bench = r.series;
+    benchMeta.forEach(function (m, i) { retChart.data.datasets[i + 1].data = bench[m.key] || []; });
+    retChart.update();
+    refreshRetLegend();
+  });
+  {% endif %}
 
   new Chart(document.getElementById('an-monthly'), {
     type: 'bar',
-    data: { labels: monthly.map(function (m) { return m.month; }),
+    data: { labels: monthly.map(function (m) { return m.label; }),
       datasets: [{ data: monthly.map(function (m) { return m.pct; }),
         backgroundColor: monthly.map(function (m) { return m.pct >= 0 ? pos : neg; }), borderRadius: 4 }] },
     options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false },
-      tooltip: { callbacks: { label: function (c) { return c.parsed.y.toFixed(2) + '%'; } } } },
+      tooltip: { callbacks: {
+        label: function (c) { return c.parsed.y.toFixed(2) + '%'; },
+        // Which years went into the average, e.g. "2025: 0.88%".
+        afterLabel: function (c) { return monthly[c.dataIndex].months.map(function (m) { return m.year + ': ' + m.pct.toFixed(2) + '%'; }); }
+      } } },
       scales: { x: { grid: { display: false }, ticks: { color: muted } }, y: pctTicks() } }
   });
 
+  // Decline since the last all-time high; no canvas when the portfolio is at its high.
   var ddctx = document.getElementById('an-drawdown');
+  if (ddctx) {
   var dgrad = ddctx.getContext('2d').createLinearGradient(0, 0, 0, 220);
   dgrad.addColorStop(0, 'rgba(255,93,108,0.0)'); dgrad.addColorStop(1, 'rgba(255,93,108,0.28)');
   new Chart(ddctx, {
@@ -201,6 +218,8 @@
         tooltip: { callbacks: { label: function (c) { return c.parsed.y.toFixed(2) + '%'; } } } },
       scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: muted } }, y: pctTicks() } }
   });
+
+  }
 
   new Chart(document.getElementById('an-pnlpos'), {
     type: 'bar',
@@ -223,7 +242,7 @@
   });
 
   // ---- Allocation over time (Comet palette, stacked) ----
-  var types = [['stock', '#a382f7'], ['etf', '#5cc8ff'], ['mutual_fund', '#ff9d6b'], ['bond', '#46cf83'], ['other', '#f0ab3e'], ['cash', '#756a8c']];
+  var types = [['stock', '#a382f7'], ['etf', '#5cc8ff'], ['mutual_fund', '#ff9d6b'], ['bond', '#46cf83'], ['other', '#f0ab3e']];
   new Chart(document.getElementById('an-alloc'), {
     type: 'line',
     data: { labels: alloc.map(function (r) { return r.date; }),

@@ -1,99 +1,88 @@
-"""Computed-chart cache.
+"""In-process cache for computed page payloads.
 
-The `/graphs` page (and the daily summary/details pages) recompute several heavy
-analytics functions on every request, on a single gunicorn worker/thread. The
-underlying data changes about once a day (the daily import), so this memoizes the
-computed payloads in the `chart_cache` table, keyed by a cheap data-version token
-that self-invalidates whenever the data changes — no per-mutation hooks needed.
+Overview, Analytics and the daily pages recompute heavy analytics from the whole history on
+every request, on a single gunicorn worker. The data changes about once a day, so results
+are kept in memory against an exact data-version token: any write to the portfolio's
+database — import, trade edit, rename, price fix — changes the token, and older results
+are simply never served again. Nothing is stored on disk and no mutation needs a hook.
 
-This is derived, regenerable data: it is dropped on backup restore and is safe to
-clear at any time.
+Cached payloads are shared between requests: treat them as read-only.
 """
 
 import logging
+import threading
+from collections import OrderedDict
 
-from tinydb import Query
-
-from app.connection import (
-    get_table, flush_db, _db_lock,
-    CHART_CACHE, PORTFOLIO_SNAPSHOTS, TRANSACTIONS, DAILY_PRICES,
-)
+from app.connection import data_revision
 
 logger = logging.getLogger(__name__)
 
+_MAX_ENTRIES = 64
+_entries = OrderedDict()   # (portfolio path, name) -> (version, payload)
+_lock = threading.Lock()
+
 
 def data_version():
-    """Cheap token describing the current data state.
+    """Token for the active portfolio's current data (changes on every write).
 
-    Composed from the row counts of the tables that feed the charts plus the most
-    recent snapshot's date and market value. Any import / trade / delete — and any
-    in-place repair of the latest snapshot — changes this string, so cache entries
-    stamped with an older token are ignored.
+    Includes today's date because some figures ("this year", days held) depend on it.
     """
-    n_snap = len(get_table(PORTFOLIO_SNAPSHOTS))
-    n_txn = len(get_table(TRANSACTIONS))
-    n_dp = len(get_table(DAILY_PRICES))
-
-    latest_date, latest_mv = '', ''
-    from app.snapshots import get_latest_snapshot
-    latest = get_latest_snapshot()
-    if latest:
-        latest_date = latest.get('date', '')
-        latest_mv = round(latest.get('total_market_value', 0) or 0, 2)
-
-    return f'{n_snap}:{n_txn}:{n_dp}:{latest_date}:{latest_mv}'
+    from app.schemas import today_iso
+    return (*data_revision(), today_iso())
 
 
 def cached(name, builder):
-    """Return builder() for `name`, memoized against the current data_version().
-
-    On a version match the stored payload is returned without calling builder().
-    Otherwise builder() runs and its result is stored under the current version.
-    """
+    """Return builder() for `name`, reused until the active portfolio's data changes."""
     version = data_version()
-    table = get_table(CHART_CACHE)
-    C = Query()
-
-    doc = table.get(C.name == name)
-    if doc is not None and doc.get('version') == version:
-        return doc['payload']
+    key = (version[0], name)
+    with _lock:
+        hit = _entries.get(key)
+        if hit is not None and hit[0] == version:
+            _entries.move_to_end(key)
+            return hit[1]
 
     payload = builder()
-    with _db_lock:
-        table.upsert({'name': name, 'version': version, 'payload': payload}, C.name == name)
-        # Prune entries from older data versions so parameterized keys (date ranges)
-        # don't accumulate across imports.
-        table.remove(C.version != version)
-        flush_db()
+    with _lock:
+        # Stamped with the version read *before* building: if data changed meanwhile, the
+        # next request rebuilds instead of keeping a half-old result.
+        _entries[key] = (version, payload)
+        _entries.move_to_end(key)
+        while len(_entries) > _MAX_ENTRIES:
+            _entries.popitem(last=False)
     return payload
 
 
-def warm_charts():
-    """Precompute and store the heavy `/graphs` payloads for the current data.
+def overview(lang):
+    """Cached Overview payload (also feeds Holdings and the Quick-Add lookup)."""
+    from app.analytics.portfolio_analytics import get_overview
+    return cached(f'overview:{lang}', lambda: get_overview(lang))
 
-    Best-effort — intended to run in a background thread after an import so the next
-    page visit is served warm. Exceptions are logged and swallowed.
+
+def analytics(lang):
+    """Cached Analytics payload."""
+    from app.analytics.portfolio_analytics import get_analytics
+    return cached(f'analytics:{lang}', lambda: get_analytics(lang))
+
+
+def activity(lang):
+    """Cached Activity timeline."""
+    from app.analytics.trade_analytics import get_activity
+    return cached(f'activity:{lang}', lambda: get_activity(lang))
+
+
+def closed_positions():
+    from app.analytics.trade_analytics import get_closed_positions
+    return cached('closed_positions', get_closed_positions)
+
+
+def warm_charts(lang='he'):
+    """Compute the main pages' payloads ahead of the next visit.
+
+    Best-effort — runs in a background thread after a data change.
     """
-    from app.analytics.monthly_summary import get_monthly_chart_data
-    from app.analytics.daily_analytics import (
-        get_historical_performance, get_daily_summary, get_daily_type_chart_data,
-    )
-    from app.analytics.portfolio_analytics import get_allocation_history
-    from app.analytics.position_analytics import get_top_positions_pnl
-
-    # Only JSON-safe, |tojson-consumed payloads are cached. The yearly/potential tax
-    # builders are consumed server-side with int year keys / tuples, so they are NOT
-    # cached (a JSON round-trip would coerce int keys to strings).
-    builders = {
-        'graphs:monthly': get_monthly_chart_data,
-        'graphs:historical_perf': get_historical_performance,
-        'graphs:allocation_history': get_allocation_history,
-        'graphs:top_positions': get_top_positions_pnl,
-        'graphs:daily_summary': get_daily_summary,
-        'graphs:type_chart': get_daily_type_chart_data,
-    }
-    for name, builder in builders.items():
+    builders = (overview, analytics, activity, lambda _lang: closed_positions())
+    for builder in builders:
         try:
-            cached(name, builder)
+            builder(lang)
         except Exception:
-            logger.exception('warm_charts failed for %s', name)
+            logger.exception('warming a page payload failed')

@@ -137,6 +137,11 @@ def rebuild_tax_lots():
     position seeded outside the transaction log) keeps its existing details rather
     than being wiped; such cases are surfaced by the reconcile report.
 
+    Lots with no buy transaction (a share conversion/merger recorded directly as a lot)
+    can't be recreated from the log, so they are carried over and take part in the replay.
+    The lot such a conversion replaced — closed without a sale on the day the new lot
+    starts — stays closed instead of reappearing as a held position.
+
     Returns a dict summary {buys, sells, unmatched_sells}.
     """
     from app.connection import get_table, TAX_LOTS, TRANSACTIONS
@@ -147,6 +152,16 @@ def rebuild_tax_lots():
 
     trades = [t for t in txn_table.all() if t.get('type') in ('buy', 'sell')]
     trades.sort(key=lambda t: (t.get('date', ''), t.doc_id))
+
+    old_lots = lot_table.all()
+    buy_ids = {t.doc_id for t in trades if t['type'] == 'buy'}
+    carried = [dict(l) for l in old_lots if not l.get('buy_transaction_id')]
+    conversion_dates = {(l.get('buy_date') or '')[:10] for l in carried}
+    # sell_fifo zeroes total_cost when it closes a lot; a conversion leaves the cost in place.
+    converted = {l['buy_transaction_id']: l['closed_date'] for l in old_lots
+                 if l.get('buy_transaction_id') in buy_ids and l.get('is_closed')
+                 and not l.get('realized_pnl') and (l.get('total_cost') or 0) > 0
+                 and (l.get('closed_date') or '')[:10] in conversion_dates}
 
     _ticker_cache = {}
 
@@ -162,8 +177,28 @@ def rebuild_tax_lots():
 
     lot_table.truncate()
 
+    for lot in carried:
+        shares = lot.get('original_shares') or 0
+        lot.update({
+            'ticker': _ticker_for(lot),  # the name sells are matched by
+            'remaining_shares': shares,
+            'total_cost': round(shares * (lot.get('cost_per_share') or 0), 2),
+            'is_closed': False, 'closed_date': None, 'realized_pnl': 0,
+        })
+        doc_id = lot_table.insert(lot)
+        lot_table.update({'lot_id': f"{lot['ticker']}-{doc_id:04d}"}, doc_ids=[doc_id])
+
+    def _close_converted(up_to=None):
+        for lot in lot_table.all():
+            closed = converted.get(lot.get('buy_transaction_id'))
+            if closed and not lot.get('is_closed') and (up_to is None or closed[:10] <= up_to):
+                lot_table.update({'remaining_shares': 0, 'is_closed': True, 'closed_date': closed},
+                                 doc_ids=[lot.doc_id])
+
     buys = sells = unmatched = 0
     for txn in trades:
+        if converted and txn['type'] == 'sell':
+            _close_converted(up_to=txn['date'][:10])
         ticker = _ticker_for(txn)
         shares = txn.get('shares') or 0
         price = txn.get('price_per_share') or 0
@@ -187,6 +222,8 @@ def rebuild_tax_lots():
             except ValueError:
                 # Can't match against rebuilt lots — preserve existing details.
                 unmatched += 1
+    if converted:
+        _close_converted()
 
     return {'buys': buys, 'sells': sells, 'unmatched_sells': unmatched}
 

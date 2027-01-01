@@ -4,8 +4,6 @@
    pages that extend templates/base.html link THIS file (not the
    legacy style.css). RTL-aware via CSS logical properties.
    ============================================================ */
-@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
 :root {
   /* ---- Neutral ramp · warm purple-black ---- */
   --comet-ink-0:#100d16; --comet-ink-1:#15111d; --comet-ink-2:#1c1726;
@@ -204,7 +202,7 @@ a:hover{color:var(--accent-hover);}
 .tv-pill.neg{background:var(--negative-soft); color:var(--negative);}
 
 /* KPI strip */
-.tv-kpi-strip{display:grid; gap:16px; grid-template-columns:repeat(5,1fr);}
+.tv-kpi-strip{display:grid; gap:16px; grid-template-columns:repeat(4,1fr);}
 .tv-kpi-strip .tv-kpi{padding-inline-start:16px; border-inline-start:1px solid var(--border-soft);}
 .tv-kpi-strip .tv-kpi:first-child{padding-inline-start:0; border-inline-start:none;}
 
@@ -310,6 +308,10 @@ a:hover{color:var(--accent-hover);}
 @media (max-width:1000px){ .tv-summary-strip{grid-template-columns:repeat(3,1fr);} }
 @media (max-width:560px){ .tv-summary-strip{grid-template-columns:repeat(2,1fr);} }
 
+/* Placeholder shown in place of a chart that has nothing to draw */
+.tv-chart-empty{display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:var(--text-secondary); font-size:var(--fs-sm); text-align:center;}
+.tv-chart-empty svg{color:var(--positive);}
+
 /* ============================================================ Activity ============================================================ */
 .tv-chips{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;}
 .tv-chip{height:30px; padding:0 14px; border-radius:var(--radius-pill); background:var(--surface-card); border:1px solid var(--border); color:var(--text-secondary); font-size:var(--fs-xs); font-weight:var(--fw-semibold); cursor:pointer; transition:background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);}
@@ -342,7 +344,7 @@ a:hover{color:var(--accent-hover);}
 
 /* ============================================================ Responsive ============================================================ */
 @media (max-width:1000px){
-  .tv-kpi-strip{grid-template-columns:repeat(3,1fr);}
+  .tv-kpi-strip{grid-template-columns:repeat(2,1fr);}
 }
 @media (max-width:880px){
   .tv-desktop-nav{display:none;}

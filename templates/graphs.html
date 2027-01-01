@@ -358,12 +358,7 @@
 
         // ── Chart A: Portfolio Value vs Net Invested ──────────────────────────
         var snapLabels   = snapshots.map(function(s) { return s.date; });
-        // Portfolio value = securities + idle cash (total_equity).  Using equity rather
-        // than securities-only market value keeps buy/sell cash redeployment from showing
-        // as artificial dips/spikes.  Fall back to market value for any legacy snapshot.
-        var snapValues   = snapshots.map(function(s) {
-            return s.total_equity != null ? s.total_equity : s.total_market_value;
-        });
+        var snapValues   = snapshots.map(function(s) { return s.total_market_value; });
         var snapInvested = snapshots.map(function(s) { return s.net_invested; });
 
         // Benchmark data from server (raw index closing prices aligned to snapshot dates).
@@ -1207,9 +1202,9 @@
 
         // ── Chart F: Asset Allocation Over Time ───────────────────────────────
         var allocLabels  = allocationHistory.map(function(d) { return d.date; });
-        var allocTypes   = ['stock', 'etf', 'mutual_fund', 'bond', 'other', 'cash'];
+        var allocTypes   = ['stock', 'etf', 'mutual_fund', 'bond', 'other'];
         var allocColors  = ['--accent', '--positive', '--text-primary', '--text-secondary', '--bg-tertiary', '--warning'];
-        var allocLabelKeys = ['label_stock', 'label_etf', 'label_mutual_fund', 'label_bond', 'label_other', 'label_cash'];
+        var allocLabelKeys = ['label_stock', 'label_etf', 'label_mutual_fund', 'label_bond', 'label_other'];
 
         // Only include types that have non-zero data in at least one snapshot
         var usedTypes = allocTypes.filter(function(type) {

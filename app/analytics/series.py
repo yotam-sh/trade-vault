@@ -1,34 +1,181 @@
 """Canonical portfolio time-series — one definition shared by every chart/view.
 
-Three concepts, defined once here so charts that read "the same thing" compute it
-identically:
+The portfolio is the *securities only*. Uninvested cash is deliberately not part of any
+figure: the broker files don't report it, and deriving it from transactions drifts (fees,
+missing deposits), which showed up as fake volatility. The concepts, defined once here:
 
-1. Portfolio value / return / drawdown  -> ``total_equity`` (securities + idle cash).
-2. Daily market performance %            -> ``daily_pnl / prior-close market value``
-   (securities basis, because ``daily_pnl`` is a securities figure).
-3. Per-day positions (allocation & by-type breakdowns) -> the snapshot's stored
-   ``positions``, so allocation totals == by-type totals == snapshot market value.
+1. Portfolio value  -> ``total_market_value`` of the snapshot (what the securities are worth).
+2. Invested         -> net money put into securities up to a date:
+                       buys (+commission) − sells (−commission) − dividends received (net of tax).
+                       Deposits/withdrawals don't move it; only trades and dividends do.
+3. Gain             -> value − invested. Buying or selling at market price leaves it unchanged,
+                       so it moves only when prices move.
+4. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
+                       chained. Used for drawdown, monthly returns and index comparison, because
+                       it isn't distorted by how much money was added or taken out.
+5. Daily market %   -> ``daily_pnl / prior-close market value``.
+6. Per-day positions (allocation & by-type) -> the snapshot's stored ``positions``, so
+                       allocation totals == by-type totals == snapshot market value.
 """
 
 from app.snapshots import list_snapshots
 
 SECURITY_TYPES = ('stock', 'mutual_fund', 'etf', 'bond', 'other')
 
+_QTY_TOLERANCE = 0.01
 
-def equity_series(start_date=None, end_date=None):
-    """Sorted [{date, total_market_value, cash_balance, total_equity, net_invested}]."""
-    snaps = sorted(list_snapshots(start_date, end_date), key=lambda s: s['date'])
-    out = []
-    for s in snaps:
-        mv = s.get('total_market_value', 0) or 0
-        cash = s.get('cash_balance', 0) or 0
-        out.append({
-            'date': s['date'],
-            'total_market_value': mv,
-            'cash_balance': cash,
-            'total_equity': s.get('total_equity', round(mv + cash, 2)),
-            'net_invested': s.get('net_invested', 0) or 0,
+
+def is_number(value):
+    """True for a real, finite number (rejects None and NaN/inf from bad price feeds)."""
+    return isinstance(value, (int, float)) and value - value == 0
+
+
+def _num(value):
+    return value if is_number(value) else 0
+
+
+def valid_snapshots():
+    """Snapshots by date, without those whose market value is unusable (missing/NaN)."""
+    return [s for s in list_snapshots() if is_number(s.get('total_market_value'))]
+
+
+def transaction_flow(txn):
+    """Money moved into (+) or out of (−) securities by one transaction."""
+    amount = _num(txn.get('total_amount'))
+    kind = txn.get('type')
+    if kind == 'buy':
+        return amount + _num(txn.get('commission'))
+    if kind == 'sell':
+        return -(amount - _num(txn.get('commission')))
+    if kind == 'dividend':
+        return -(amount - _num(txn.get('tax')))
+    return 0
+
+
+def _flows_by_snapshot(snaps):
+    """Net money into securities per snapshot index, aligned to ``snaps``.
+
+    A transaction counts from the first snapshot on/after its date. When that snapshot
+    doesn't show the new share count yet (a back-dated manual trade, or a trade file dated
+    a day before the daily file reflects it) it counts from the first later snapshot that
+    does — otherwise the gap would read as a one-day loss followed by a one-day gain.
+
+    Shares already held in the first snapshot with no buy on record enter at cost basis.
+    """
+    from bisect import bisect_left
+    from app.transactions import list_transactions
+
+    dates = [s['date'] for s in snaps]
+    flows = [0.0] * len(snaps)
+    qty_by_snap = [
+        {p.get('holding_id'): _num(p.get('quantity')) for p in (s.get('positions') or [])}
+        for s in snaps
+    ]
+
+    trades_by_holding = {}
+    for t in list_transactions():
+        if t.get('type') == 'dividend':
+            i = bisect_left(dates, t['date'][:10])
+            if i < len(snaps):
+                flows[i] += transaction_flow(t)
+        elif t.get('type') in ('buy', 'sell'):
+            trades_by_holding.setdefault(t.get('holding_id'), []).append(t)
+
+    def _signed_shares(t):
+        return _num(t.get('shares')) * (1 if t['type'] == 'buy' else -1)
+
+    opening = {}
+    for p in snaps[0].get('positions') or []:
+        hid, qty = p.get('holding_id'), _num(p.get('quantity'))
+        recorded = sum(_signed_shares(t) for t in trades_by_holding.get(hid, [])
+                       if t['date'][:10] <= dates[0])
+        missing = qty - recorded
+        if qty > 0 and missing > _QTY_TOLERANCE:
+            opening[hid] = missing
+            flows[0] += _num(p.get('cost_basis')) * missing / qty
+
+    for hid, trades in trades_by_holding.items():
+        # Share count the transaction log implies at each snapshot.
+        steps = [0.0] * (len(snaps) + 1)
+        for t in trades:
+            steps[bisect_left(dates, t['date'][:10])] += _signed_shares(t)
+        matches, running = [], opening.get(hid, 0)
+        for i in range(len(snaps)):
+            running += steps[i]
+            matches.append(abs(qty_by_snap[i].get(hid, 0) - running) <= _QTY_TOLERANCE)
+        for t in trades:
+            i = bisect_left(dates, t['date'][:10])
+            if i >= len(snaps):
+                continue  # newer than the latest snapshot: not in the value yet either
+            shown = next((j for j in range(i, len(snaps)) if matches[j]), i)
+            flows[shown] += transaction_flow(t)
+    return flows
+
+
+def performance_series(start_date=None, end_date=None):
+    """The canonical value/return series, sorted by date.
+
+    Each row: ``{date, value, invested, flow, gain, twr}`` — ``flow`` is the money that
+    entered securities since the previous row, ``twr`` the cumulative time-weighted return
+    as a growth factor (1.0 on the first snapshot).
+    """
+    snaps = valid_snapshots()
+    if not snaps:
+        return []
+
+    flows = _flows_by_snapshot(snaps)
+    rows = []
+    invested, index = 0.0, 1.0
+    prev_value = prev_gain = None
+    for snap, flow in zip(snaps, flows):
+        value = snap['total_market_value']
+        invested += flow
+        gain = value - invested
+        if prev_value is not None:
+            # New money works from the start of the period; withdrawn money worked until its end.
+            base = prev_value + max(flow, 0)
+            if base > 0:
+                index *= max(0.0, 1 + (gain - prev_gain) / base)
+        rows.append({
+            'date': snap['date'],
+            'value': round(value, 2),
+            'invested': round(invested, 2),
+            'flow': round(flow, 2),
+            'gain': round(gain, 2),
+            'twr': index,
         })
+        prev_value, prev_gain = value, gain
+
+    return [r for r in rows
+            if (not start_date or r['date'] >= start_date) and (not end_date or r['date'] <= end_date)]
+
+
+def gain_pct(row):
+    """Total return % of a performance row: gain over invested money.
+
+    Once sales have returned everything that was put in there is no invested base left to
+    divide by, so the time-weighted return is used instead.
+    """
+    if row['invested'] > 0:
+        return row['gain'] / row['invested'] * 100
+    return (row['twr'] - 1) * 100
+
+
+def monthly_returns(perf=None):
+    """Time-weighted return of each calendar month: ``[{month: 'YYYY-MM', pct}]``.
+
+    A month is measured from the previous month's last snapshot, so its first trading day
+    counts. The very first month starts at the first snapshot.
+    """
+    perf = performance_series() if perf is None else perf
+    month_end = {}
+    for row in perf:
+        month_end[row['date'][:7]] = row['twr']
+    out, base = [], (perf[0]['twr'] if perf else 1.0)
+    for month in sorted(month_end):
+        pct = (month_end[month] / base - 1) * 100 if base else 0
+        out.append({'month': month, 'pct': round(pct, 2)})
+        base = month_end[month]
     return out
 
 
@@ -39,40 +186,22 @@ def daily_changes(start_date=None, end_date=None):
     current market value minus daily P&L for the first day. change_pct = daily_pnl
     / morning_value. Returns {date: {daily_pnl, morning_value, change_pct}}.
     """
-    all_snaps = sorted(list_snapshots(), key=lambda s: s['date'])
-    prev_snap = {}
-    for i, s in enumerate(all_snaps):
-        if i > 0:
-            prev_snap[s['date']] = all_snaps[i - 1]
-
-    def _total_return(snap):
-        mv = snap.get('total_market_value', 0) or 0
-        cash = snap.get('cash_balance', 0) or 0
-        equity = snap.get('total_equity')
-        if equity is None:
-            equity = mv + cash
-        return equity - (snap.get('net_invested', 0) or 0)
+    snap_pnl = {s['date']: _num(s.get('total_daily_pnl')) for s in valid_snapshots()}
 
     result = {}
-    for s in all_snaps:
-        date = s['date']
-        if start_date and date < start_date:
-            continue
-        if end_date and date > end_date:
-            continue
-        pnl = s.get('total_daily_pnl', 0) or 0
-        mv = s.get('total_market_value', 0) or 0
-        prev = prev_snap.get(date)
-        pc = (prev.get('total_market_value', 0) or 0) if prev else None
+    prev = None
+    for row in performance_series():
+        date, pnl = row['date'], snap_pnl.get(row['date'], 0)
         # Manual / US snapshots never populate total_daily_pnl (refresh writes no
         # per-position daily P&L), so it sits at 0 even when value moved. Derive the
-        # day's P&L from the change in total return — Δ(equity − net_invested) — which
-        # excludes deposits and trades (cash↔securities moves leave equity unchanged).
-        # IBI snapshots already carry a computed total_daily_pnl, so this only fills the
-        # genuine zeros.
+        # day's P&L from the change in gain, which excludes trades. IBI snapshots
+        # already carry a computed total_daily_pnl, so this only fills genuine zeros.
         if pnl == 0 and prev is not None:
-            pnl = round(_total_return(s) - _total_return(prev), 2)
-        morning = pc if (pc and pc > 0) else (mv - pnl)
+            pnl = round(row['gain'] - prev['gain'], 2)
+        morning = prev['value'] if (prev and prev['value'] > 0) else row['value'] - pnl
+        prev = row
+        if (start_date and date < start_date) or (end_date and date > end_date):
+            continue
         result[date] = {
             'daily_pnl': pnl,
             'morning_value': morning,
@@ -91,7 +220,8 @@ def daily_positions_by_type(start_date=None, end_date=None):
     """
     from app.holdings import get_holding
 
-    snaps = sorted(list_snapshots(start_date, end_date), key=lambda s: s['date'])
+    snaps = [s for s in valid_snapshots()
+             if (not start_date or s['date'] >= start_date) and (not end_date or s['date'] <= end_date)]
     holdings_cache = {}
     rows = []
     for s in snaps:
@@ -99,7 +229,7 @@ def daily_positions_by_type(start_date=None, end_date=None):
         change = {t: 0.0 for t in SECURITY_TYPES}
         total_value = 0.0
         for pos in s.get('positions', []):
-            mv = pos.get('market_value', 0) or 0
+            mv = _num(pos.get('market_value'))
             if mv <= 0:
                 continue
             hid = pos.get('holding_id')
@@ -110,7 +240,7 @@ def daily_positions_by_type(start_date=None, end_date=None):
             if sec_type not in value:
                 sec_type = 'other'
             value[sec_type] += mv
-            change[sec_type] += pos.get('daily_pnl', 0) or 0
+            change[sec_type] += _num(pos.get('daily_pnl'))
             total_value += mv
         rows.append({
             'date': s['date'],
