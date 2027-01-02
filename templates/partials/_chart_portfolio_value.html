@@ -42,6 +42,7 @@
         if (!el || !snapshots.length) return;
 
         var labels   = snapshots.map(function(s) { return s.date; });
+        var totals   = snapshots.map(function(s) { return s.total; });
         var values   = snapshots.map(function(s) { return s.total_market_value; });
         var invested = snapshots.map(function(s) { return s.net_invested; });
 
@@ -52,8 +53,8 @@
                 labels: labels,
                 datasets: [
                     {
-                        label: T.label_portfolio_value,
-                        data: values,
+                        label: T.label_invested_plus_gain,
+                        data: totals,
                         borderColor: css('--accent'),
                         backgroundColor: css('--accent') + '22',
                         borderWidth: 2,
@@ -108,6 +109,9 @@
                         callbacks: {
                             label: function(ctx) {
                                 return ctx.dataset.label + ': {{ currency_symbol }}' + ctx.parsed.y.toLocaleString('{{ number_locale }}', {maximumFractionDigits: 0});
+                            },
+                            footer: function(items) {
+                                return items.length ? T.label_securities_value + ': {{ currency_symbol }}' + values[items[0].dataIndex].toLocaleString('{{ number_locale }}', {maximumFractionDigits: 0}) : '';
                             }
                         }
                     }

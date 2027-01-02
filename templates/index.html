@@ -54,7 +54,7 @@
     <div class="tv-panel-body">
       <div style="height:300px;"><canvas id="tv-value-chart"></canvas></div>
       <div style="display:flex; gap:18px; justify-content:center; align-items:center; flex-wrap:wrap; margin-top:10px; font-size:var(--fs-xs); color:var(--text-muted);">
-        <span><span style="display:inline-block;width:18px;height:3px;background:var(--accent);vertical-align:middle;border-radius:2px;"></span> {{ t.stat_total_value }}</span>
+        <span><span style="display:inline-block;width:18px;height:3px;background:var(--accent);vertical-align:middle;border-radius:2px;"></span> {{ t.label_invested_plus_gain }}</span>
         <span><span style="display:inline-block;width:18px;height:0;border-top:2px dashed var(--text-muted);vertical-align:middle;"></span> {{ t.label_net_invested }}</span>
         <span><span style="display:inline-block;width:9px;height:9px;background:var(--glow);border-radius:50%;vertical-align:middle;"></span> {{ t.value_deposit if t.value_deposit else 'Deposit' }}</span>
         <span style="margin-inline-start:auto;">{{ t.value_return_on_invested if t.value_return_on_invested else 'Return on invested' }}:
@@ -227,9 +227,9 @@
   var sym = {{ currency_symbol|tojson }};
   var css = TV.css;
 
-  var names = {{ {'value': t.stat_total_value, 'invested': t.label_net_invested, 'deposit': t.value_deposit}|tojson }};
+  var names = {{ {'total': t.label_invested_plus_gain, 'value': t.label_securities_value, 'invested': t.label_net_invested, 'deposit': t.value_deposit}|tojson }};
 
-  // ---- Value chart (market value vs net invested) ----
+  // ---- Value chart (net invested + gain vs net invested) ----
   var vctx = document.getElementById('tv-value-chart');
   var valueChart = null;
   function sliceSeries(n) {
@@ -246,7 +246,8 @@
     var cfg = {
       type: 'line',
       data: { labels: labels, datasets: [
-        { label: names.value, data: data.map(function (d) { return d.value; }),
+        { label: names.total, data: data.map(function (d) { return d.total; }),
+          securities: data.map(function (d) { return d.value; }),  // for the tooltip
           borderColor: css('--accent'), backgroundColor: grad, borderWidth: 2, fill: true,
           tension: 0.25, pointRadius: 0, pointHoverRadius: 4 },
         { label: names.invested, data: data.map(function (d) { return d.invested; }),
@@ -262,7 +263,9 @@
         plugins: { legend: { display: false },
           tooltip: { callbacks: { label: function (c) {
             if (c.dataset.label === names.deposit) { return c.parsed.y == null ? null : names.deposit; }
-            return c.dataset.label + ': ' + TV.fmtMoney(c.parsed.y, sym); } } } },
+            return c.dataset.label + ': ' + TV.fmtMoney(c.parsed.y, sym); },
+            footer: function (items) {
+              return items.length ? names.value + ': ' + TV.fmtMoney(items[0].dataset.securities[items[0].dataIndex], sym) : ''; } } } },
         scales: {
           x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: css('--text-muted') } },
           y: { grid: { color: css('--border-soft') }, ticks: { color: css('--text-muted'),

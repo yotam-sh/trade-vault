@@ -58,8 +58,8 @@ def test_overview_holdings_carry_raw_name_fields():
 
 
 def test_overview_has_no_cash():
-    """The portfolio is the securities only: value, chart and allocation agree, and
-    uninvested deposits appear nowhere."""
+    """The portfolio is the securities only: its value and allocation agree and hold no
+    uninvested deposits. Only the chart's line (net invested + gain) includes them."""
     _seed()
     from app.transactions import add_deposit
     from app.analytics.portfolio_analytics import get_overview
@@ -67,6 +67,7 @@ def test_overview_has_no_cash():
     ov = get_overview('he')
     assert ov['portfolio']['total_value'] == 10000
     assert ov['series'][-1]['value'] == 10000
+    assert ov['series'][-1]['total'] == ov['series'][-1]['invested'] + ov['portfolio']['unrealized_pnl']
     assert sum(a['value'] for a in ov['allocation']) == 10000
     assert 'cash' not in {a['key'] for a in ov['allocation']}
     assert 'cash' not in get_allocation_history()[0]

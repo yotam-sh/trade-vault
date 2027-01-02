@@ -118,10 +118,11 @@ def get_overview(lang='he'):
     dc = daily_changes().get(pv['date'], {})
     daily_pct = round(dc.get('change_pct', 0), 2)
 
-    # Value chart: market value vs net invested (deposits − withdrawals), marking deposit days.
+    # Value chart: net invested + gain vs net invested, marking deposit days. ``value`` (the
+    # securities alone) is for the tooltip.
     perf = performance_series()
     deposit_dates = _deposit_snapshot_dates([r['date'] for r in perf])
-    series = [{'date': r['date'], 'value': r['value'], 'invested': r['invested'],
+    series = [{'date': r['date'], 'value': r['value'], 'total': r['total'], 'invested': r['invested'],
                'deposit': r['date'] in deposit_dates} for r in perf]
 
     # Allocation by security type (totals to the portfolio value).
@@ -260,9 +261,10 @@ def get_analytics(lang='he'):
     if not perf:
         return None
 
-    # Cumulative time-weighted return, comparable with an index: adding or withdrawing
-    # money doesn't move it.
-    ret_path = [{'date': r['date'], 'value': round((r['twr'] - 1) * 100, 2)} for r in perf]
+    # Gain over net invested, the same figure as the Overview's total return. The index lines
+    # beside it get the same deposits (``get_benchmark_returns``), hence ``invested``.
+    ret_path = [{'date': r['date'], 'value': round(gain_pct(r), 2), 'invested': r['invested']}
+                for r in perf]
     drawdown = _drawdown(perf)
 
     monthly = monthly_returns(perf)

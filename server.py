@@ -524,7 +524,7 @@ def require_admin(f):
     return decorated
 
 
-APP_VERSION = '0.8.8'
+APP_VERSION = '0.8.9'
 
 
 _DEFAULT_DISPLAY_PREFS_HE = {
@@ -1116,10 +1116,10 @@ def _spawn_chart_warm():
 
 def _value_series():
     """Value-vs-invested rows for the older chart pages (/transactions, /graphs)."""
-    from app.analytics.series import performance_series, daily_changes
+    from app.analytics.series import performance_series, daily_changes, gain_pct
     changes = daily_changes()
-    return [{'date': r['date'], 'total_market_value': r['value'], 'net_invested': r['invested'],
-             'twr': r['twr'], 'total_daily_pnl': changes.get(r['date'], {}).get('daily_pnl', 0)}
+    return [{'date': r['date'], 'total_market_value': r['value'], 'total': r['total'], 'net_invested': r['invested'],
+             'twr': r['twr'], 'return_pct': round(gain_pct(r), 2), 'total_daily_pnl': changes.get(r['date'], {}).get('daily_pnl', 0)}
             for r in performance_series()]
 
 
@@ -1129,7 +1129,7 @@ def analytics_view():
     from app.analytics import chart_cache
     from app.analytics.benchmark_analytics import get_benchmark_returns
     a = chart_cache.analytics(_get_lang())
-    bench = get_benchmark_returns([r['date'] for r in a['return_path']]) if a else None
+    bench = get_benchmark_returns(a['return_path']) if a else None
     return render_template('analytics.html', a=a, bench=bench)
 
 
@@ -1139,7 +1139,7 @@ def api_benchmarks():
     from app.analytics import chart_cache
     from app.analytics.benchmark_analytics import get_benchmark_returns
     a = chart_cache.analytics(_get_lang())
-    return jsonify(get_benchmark_returns([r['date'] for r in a['return_path']] if a else []))
+    return jsonify(get_benchmark_returns(a['return_path'] if a else []))
 
 
 @app.route('/activity')
@@ -1455,7 +1455,7 @@ def save_graph_layout():
 @app.route('/graphs')
 def graphs_view():
     from app.settings import get_setting
-    from app.analytics.benchmark_analytics import get_benchmark_data
+    from app.analytics.benchmark_analytics import get_benchmark_returns
     from app.analytics.chart_cache import cached
     snapshots = _value_series()
     monthly = cached('graphs:monthly', get_monthly_chart_data)
@@ -1469,8 +1469,7 @@ def graphs_view():
         'locked': [],
     })
 
-    snap_dates = [s['date'] for s in snapshots]
-    benchmark = get_benchmark_data(snap_dates)
+    benchmark = get_benchmark_returns([{'date': s['date'], 'invested': s['net_invested']} for s in snapshots])['series']
 
     # Extra data for shared chart partials
     daily_data = cached('graphs:daily_summary', get_daily_summary)
