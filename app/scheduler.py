@@ -1,10 +1,8 @@
-"""Scheduled daily-close snapshot job for manual / US portfolios.
+"""Scheduled daily-close snapshot job for portfolios that update automatically.
 
-A daily-file (IBI) portfolio records its history from imports. A manual / US
-portfolio has no such feed, so without this job its value-over-time series only
-grows when the user trades or refreshes. After the US regular close each weekday
-this writes a regular-close snapshot for every manual / non-TASE portfolio
-(daily-file portfolios are import-driven and skipped).
+After the US regular close each weekday this writes a regular-close snapshot for every
+portfolio whose update mode is automatic (see ``app.portfolios.get_update_mode``). Manual
+portfolios change only when the user imports a file or refreshes prices.
 
 Runs inside the single gunicorn worker as an APScheduler background thread.
 Disabled unless ``ENABLE_SCHEDULER`` is set, so dev / tests / a multi-worker
@@ -28,7 +26,7 @@ def scheduler_enabled():
 
 
 def _run_daily_close():
-    """Write today's regular-close snapshot for each manual / US portfolio."""
+    """Write today's regular-close snapshot for each automatic portfolio."""
     try:
         from datetime import date
         from app.utils.trading_calendar import is_us_non_trading_day
@@ -39,15 +37,15 @@ def _run_daily_close():
 
         from app import portfolios
         from app.connection import using_portfolio
-        from app.backfill import _portfolio_has_daily_file
+        from app.backfill import imported_days, is_auto
         from app.manual_portfolio import refresh_prices_and_snapshot
 
         for entry in portfolios.list_portfolios():
             pid = entry['id']
             try:
                 with using_portfolio(pid):
-                    if _portfolio_has_daily_file():
-                        continue  # daily-file (e.g. IBI) portfolios are import-driven
+                    if not is_auto() or today in imported_days():
+                        continue
                     refresh_prices_and_snapshot(prefer_session='regular')
             except Exception:
                 log.exception('daily-close snapshot failed for portfolio %s', pid)

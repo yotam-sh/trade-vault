@@ -73,10 +73,12 @@
 
         {# ---- Actions ---- #}
         <div class="tv-actions">
+          {% if not is_agorot %}
           <form method="post" action="{{ url_for('portfolio_refresh_prices') }}" class="tv-hide-sm" style="display:flex;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="tv-icon-btn" title="{{ t.refresh_prices_btn }}" aria-label="{{ t.refresh_prices_btn }}">{{ tv_icon('refresh-cw', 18) }}</button>
           </form>
+          {% endif %}
           <button type="button" class="tv-btn tv-btn-glow tv-btn-sm" data-quickadd-open>{{ tv_icon('plus', 16) }} <span>{{ t.qa_add if t.qa_add else 'Add' }}</span></button>
           <div class="tv-switcher tv-hide-sm">
             <button class="tv-icon-btn" id="tv-settings-btn" aria-haspopup="true" aria-expanded="false" title="{{ t.settings }}" aria-label="{{ t.settings }}">{{ tv_icon('settings', 18) }}</button>
@@ -252,11 +254,13 @@
           {% endfor %}
         </div>
         <div class="tv-menu-divider"></div>
+        {% if not is_agorot %}
         <form method="post" action="{{ url_for('portfolio_refresh_prices') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="tv-menu-item" style="width:100%;">{{ tv_icon('refresh-cw', 16) }} <span>{{ t.refresh_prices_btn }}</span></button>
         </form>
         <div class="tv-menu-divider"></div>
+        {% endif %}
         <div>
           <div class="tv-overline" style="margin-bottom:8px;">{{ t.settings_language }}</div>
           <div class="tv-lang-row">

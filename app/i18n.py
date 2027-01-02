@@ -474,6 +474,15 @@ TRANSLATIONS = {
     'portfolio_col_last_snapshot': {'he': 'תצלום אחרון', 'en': 'Last snapshot'},
     'portfolio_col_actions': {'he': 'פעולות', 'en': 'Actions'},
     'portfolio_col_currency': {'he': 'מטבע', 'en': 'Currency'},
+    'portfolio_col_updates':  {'he': 'עדכון יומי', 'en': 'Daily updates'},
+    'portfolio_updates_auto': {'he': 'אוטומטי (Yahoo)', 'en': 'Automatic (Yahoo)'},
+    'portfolio_updates_manual': {'he': 'ידני', 'en': 'Manual'},
+    'portfolio_updates_files': {'he': 'ידני (קובצי IBI)', 'en': 'Manual (IBI files)'},
+    'portfolio_updates_hint': {
+        'he': 'אוטומטי: מחירי הסגירה מ-Yahoo נשמרים אחרי כל יום מסחר בארה"ב, וימים חסרים מושלמים לבד. ידני: התיק מתעדכן רק בייבוא קובץ או ברענון מחירים. תיק שקלי מתעדכן תמיד מקובצי IBI.',
+        'en': 'Automatic: Yahoo closing prices are saved after every US trading day and missing days fill themselves in. Manual: the portfolio changes only when you import a file or refresh prices. An ILS portfolio is always updated from IBI files.'},
+    'portfolio_updates_saved': {'he': 'אופן העדכון נשמר', 'en': 'Update mode saved'},
+    'prices_from_files':    {'he': 'תיק שקלי מתעדכן מקובצי IBI ולא מ-Yahoo', 'en': 'An ILS portfolio is updated from IBI files, not from Yahoo'},
     'portfolio_currency_saved': {'he': 'מטבע התיק עודכן', 'en': 'Portfolio currency updated'},
     # ── Manual holdings & trades (Phase 2) ──
     'btn_add_holding':      {'he': 'הוסף נייר', 'en': 'Add security'},

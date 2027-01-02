@@ -16,7 +16,8 @@ Created with Claude Code.
 - **Daily portfolio snapshots** — import daily holdings from brokerage exports; value changes are tracked over time.
 - **FIFO tax lots** — automatic cost-basis tracking using First-In-First-Out for capital gains.
 - **Trade interpolation** — position changes between daily snapshots are detected and inferred as buy/sell transactions (new positions, closed positions, and partial buys/sells on existing positions).
-- **Price refresh with history backfill** — the refresh button fetches current prices and **backfills missing daily history** for each holding; a background scheduler keeps recent history current.
+- **Price refresh with history backfill** — the refresh button fetches current prices and **backfills missing daily history** for each holding (not in ILS portfolios, whose values come from the IBI files).
+- **Automatic or manual updates** — each portfolio has a *Daily updates* choice on the Portfolios page. **Automatic** saves Yahoo's closing prices after every US trading day, fills in days it missed, and rebuilds the history after a trade is added or changed; days that came from an imported file are kept as they are. **Manual** changes only when you import a file or refresh prices. ILS portfolios are always manual.
 - **Deduplication** — SHA-256 file hashing prevents re-importing the same file; holdings are deduplicated by TASE ID.
 
 ### The four sections
@@ -116,7 +117,7 @@ Secondary pages (settings ⚙ menu):
 | **Maintenance** | `/maintenance` | Login & security (TOTP), data health (reconcile, rebuild lots), and ops (sync holdings, repair, refresh yfinance, rebuild history, check/upgrade packages) |
 | **Accessibility** | `/accessibility` | IS 5568 / WCAG 2.1 AA statement (Hebrew + English) |
 
-> **Top-bar actions:** portfolio switcher, **refresh prices** (with history backfill), **Add** (Quick-Add drawer), and the settings (⚙) menu (language, theme, secondary pages, app version).
+> **Top-bar actions:** portfolio switcher, **refresh prices** (with history backfill; not shown in ILS portfolios), **Add** (Quick-Add drawer), and the settings (⚙) menu (language, theme, secondary pages, app version).
 
 Data exports remain available from the per-view download endpoints (`/export/<view>`, `/export/tax-report`); the standalone Export *page* was retired in v1.0 (`/exports` now redirects to Overview).
 
@@ -374,6 +375,7 @@ Use TrueNAS → Apps → Custom App, or SSH into the server and run `docker comp
 - **Group-aware sorting**: `comet.js` `wireSortable` partitions a table's rows into segments delimited by `.tv-group-row` markers and sorts each segment's data rows independently, so grouped Holdings tables sort *within* each security-type group while the group headers stay in place. Flat (ungrouped) tables are a single segment.
 - **Activity price editing**: The Activity timeline reuses the existing `update_transaction_price` / `delete_transaction` endpoints (`/api/transactions/<id>/update-price` and `/delete`). Editing a price recomputes the total, replays FIFO lots, and refreshes snapshots via `recompute_after_trade_change`; editing an interpolated price promotes its `source` to manual.
 - **Performance (no cash)**: `app/analytics/series.py::performance_series()` is the single source for value, invested, gain and return. Value = market value of the securities. Net invested = deposits − withdrawals, so selling or receiving a dividend never moves it (a portfolio with no deposits on record uses the smallest deposits that could have paid for its purchases). Gain = value − (buys − sells, with commissions, − net dividends); it is not value − net invested, because money waiting to be reinvested is not part of the value. Total return % = gain ÷ net invested. Returns over time are time-weighted, so adding or withdrawing money does not move them. A trade counts from the first snapshot that shows its shares.
+- **Update mode**: `portfolios.get_update_mode()` is the single source for automatic vs manual. The scheduler (`scheduler.py`, 16:15 New York time, needs `ENABLE_SCHEDULER`), the startup catch-up, the gap check when the Overview opens, and the rebuild after a trade (`backfill.py`) all follow it. A portfolio with no stored choice is automatic unless daily files are imported into it.
 - **Page speed**: `chart_cache.py` keeps page data in memory and drops it on any database write. Benchmarks and the position page's Yahoo data refresh in the background (`background.py`); pages never wait for the network.
 - **Benchmarks**: `benchmark_analytics.py` fetches seven indices (TA-125, TA-35, S&P 500 `^GSPC`, Nasdaq-100 `^NDX`, Nikkei 225 `^N225`, KOSPI 200 `^KS200`, EURO STOXX 50 `^STOXX50E`) via yfinance, cached in settings and refreshed per index in the background.
 - **Name source isolation**: Each of the six name fields has exactly one writer — `name_he` on IBI import, `name_tase_he`/`name_tase_en` by TASE API calls, `name_yf_long`/`name_yf_short` via the explicit yfinance review workflow, and `name_en` via the name edit panel. No page visit or background task writes a name field without user intent.

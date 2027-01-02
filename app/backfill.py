@@ -12,14 +12,18 @@ then pricing each US trading day at Yahoo's regular close (``get_yfinance_histor
 and writing one ``daily_prices`` row + one ``portfolio_snapshot`` per day through
 the same idempotent path the importer uses (``generate_snapshot_from_prices``).
 
-It is idempotent (re-running repairs/fills gaps) and never touches a daily-file
-portfolio or a real-TASE holding — those get their history from imports.
+It is idempotent (re-running repairs/fills gaps) and never touches a real-TASE holding or
+a day that came from an imported file. A portfolio with imported files is skipped
+altogether unless the user set it to update automatically.
 """
 
+import logging
 from datetime import date as _date
 
 from app.holdings import list_holdings, SYNTHETIC_TASE_BASE
 from app.transactions import list_transactions
+
+log = logging.getLogger(__name__)
 
 
 def _is_backfillable(holding):
@@ -27,12 +31,25 @@ def _is_backfillable(holding):
     return bool(holding.get('manual')) or (holding.get('tase_id') or 0) >= SYNTHETIC_TASE_BASE
 
 
-def _portfolio_has_daily_file():
-    """True if the active portfolio has any daily-file import (then we refuse)."""
+def imported_days():
+    """Dates of the active portfolio whose values came from an imported daily file."""
     from app.connection import get_table, IMPORTS
-    from tinydb import Query
-    I = Query()
-    return bool(get_table(IMPORTS).search(I.import_type == 'daily_portfolio'))
+    return {r.get('data_date') for r in get_table(IMPORTS).all()
+            if r.get('import_type') == 'daily_portfolio'
+            and r.get('status') not in ('duplicate', 'failed', 'rejected')}
+
+
+def is_auto():
+    """True if the active portfolio is set to update itself from Yahoo Finance."""
+    from app import portfolios
+    from app.connection import current_portfolio_id
+    pid = current_portfolio_id() or portfolios.default_id()
+    return portfolios.get_update_mode(pid) == portfolios.UPDATE_AUTO
+
+
+def _fed_by_files():
+    """True if imports are the portfolio's only source of history (then we refuse)."""
+    return bool(imported_days()) and not is_auto()
 
 
 def _holding_timeline(hid, close_dates):
@@ -102,7 +119,7 @@ def _rebuild_active(end_date=None):
     from app.snapshots import generate_snapshot_from_prices
     from app.connection import flush_db
 
-    if _portfolio_has_daily_file():
+    if _fed_by_files():
         return {'skipped': 'daily_file_portfolio', 'holdings': 0, 'dates': 0}
 
     end_date = end_date or _date.today().isoformat()
@@ -150,7 +167,7 @@ def _rebuild_active(end_date=None):
             holdings_done += 1
 
     # Write through the shared idempotent path: per-date daily_prices + snapshot.
-    dates = sorted(rows_by_date)
+    dates = sorted(set(rows_by_date) - imported_days())
     for d in dates:
         rows = rows_by_date[d]
         for r in rows:
@@ -166,18 +183,6 @@ def _rebuild_active(end_date=None):
         'no_symbol': no_symbol,
         'no_history': no_history,
     }
-
-
-def _most_recent_us_trading_day():
-    """The latest US trading day on or before today (ISO date string)."""
-    from datetime import date, timedelta
-    from app.utils.trading_calendar import is_us_non_trading_day
-    d = date.today()
-    for _ in range(10):
-        if not is_us_non_trading_day(d.isoformat()):
-            return d.isoformat()
-        d -= timedelta(days=1)
-    return d.isoformat()
 
 
 def _previous_us_trading_day():
@@ -207,7 +212,7 @@ def backfill_active_gaps():
     """
     from app.snapshots import get_latest_snapshot
 
-    if _portfolio_has_daily_file():
+    if _fed_by_files():
         return {'filled': 0}
 
     prev = _previous_us_trading_day()
@@ -225,26 +230,64 @@ def backfill_active_gaps():
 
 
 def catch_up_all():
-    """Fill the daily-snapshot gap for every manual/US portfolio (startup catch-up).
+    """Fill missing days in every automatic portfolio (startup catch-up).
 
-    For each non-daily-file portfolio whose latest snapshot lags the most recent
-    US trading day, run the (idempotent) backfill to fill the missing days left
-    while the container was down. Best-effort: a failing portfolio is skipped.
+    Best-effort: a failing portfolio is skipped.
     """
     from app import portfolios
     from app.connection import using_portfolio
+
+    for entry in portfolios.list_portfolios():
+        try:
+            with using_portfolio(entry['id']):
+                if is_auto():
+                    backfill_active_gaps()
+        except Exception:
+            log.exception('catch-up failed for portfolio %s', entry['id'])
+
+
+# Don't ask Yahoo again on every page view when a day can't be filled.
+_RETRY_SECONDS = 1800
+_last_try = {}
+
+
+def fill_gaps_in_background():
+    """On a page view: start filling the active portfolio's missing days, if it is
+    automatic and behind. Covers days the scheduler missed. Returns True if started."""
+    import time
+    from app.background import run_once
+    from app.connection import current_portfolio_id
     from app.snapshots import get_latest_snapshot
 
-    last_trading = _most_recent_us_trading_day()
-    for entry in portfolios.list_portfolios():
-        pid = entry['id']
-        try:
-            with using_portfolio(pid):
-                if _portfolio_has_daily_file():
-                    continue
-                snap = get_latest_snapshot()
-                latest = snap.get('date') if snap else None
-                if latest is None or latest < last_trading:
-                    _rebuild_active()
-        except Exception:
-            pass
+    snap = get_latest_snapshot()
+    if not snap or snap['date'] >= _previous_us_trading_day() or not is_auto():
+        return False
+    pid = current_portfolio_id()
+    if time.monotonic() - _last_try.get(pid, float('-inf')) < _RETRY_SECONDS:
+        return False
+    _last_try[pid] = time.monotonic()
+    return run_once(f'auto-update:{pid}', backfill_active_gaps)
+
+
+def update_after_trade():
+    """After a trade is added, changed or deleted in an automatic portfolio: rebuild its
+    history from the trades and price today, in the background. Returns True if started."""
+    from app.background import run_once
+    from app.connection import current_portfolio_id
+    from app.manual_portfolio import refresh_prices_and_snapshot
+    if not is_auto():
+        return False
+    pid = current_portfolio_id()
+
+    def _job():
+        # A trade recorded while this runs sets the flag again, so it isn't missed.
+        while pid in _stale:
+            _stale.discard(pid)
+            _rebuild_active(end_date=_previous_us_trading_day())
+            refresh_prices_and_snapshot()
+
+    _stale.add(pid)
+    return run_once(f'after-trade:{pid}', _job)
+
+
+_stale = set()
