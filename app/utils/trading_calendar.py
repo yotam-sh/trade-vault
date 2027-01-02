@@ -11,6 +11,7 @@ from app.utils.date_utils import is_tase_weekend
 # Special TASE closures not covered by the holidays library
 MANUAL_CLOSURES = {
     '2026-01-04',  # First Sunday under Mon-Fri schedule — TASE closed for transition
+    '2026-10-27',  # Knesset election day
 }
 
 # Substrings of OPTIONAL holiday names that TASE fully closes for
@@ -24,6 +25,10 @@ _TASE_OPTIONAL_KEYWORDS = (
 # This covers: Erev Pesach, Erev Shavuot, Erev Rosh Hashana,
 # Erev Yom Kippur, Erev Sukkot, Erev Shmini Atzeret.
 
+# TASE also closes on a Friday when the Sunday after it is a holiday or the eve of one
+# (e.g. 2026-09-18, two days before Erev Yom Kippur). Before the Mon-Fri week began on
+# 2026-01-05 every Friday was a weekend anyway.
+
 
 @lru_cache(maxsize=20)
 def _il_public(year):
@@ -35,6 +40,21 @@ def _il_optional(year):
     return holidays_lib.IL(years=year, categories=(OPTIONAL,))
 
 
+def _is_holiday_or_eve(dt):
+    """Return True if dt is a holiday TASE closes for, or the eve of a PUBLIC one."""
+    if dt in _il_public(dt.year):
+        return True
+
+    # The day before a public holiday (the eve) is closed too
+    tomorrow = dt + timedelta(days=1)
+    if tomorrow in _il_public(tomorrow.year):
+        return True
+
+    # Selected optional holidays that TASE closes for
+    opt_name = _il_optional(dt.year).get(dt, '')
+    return any(kw in opt_name for kw in _TASE_OPTIONAL_KEYWORDS)
+
+
 def is_tase_holiday(date_str):
     """Return True if TASE is closed due to a holiday on this date.
 
@@ -42,7 +62,11 @@ def is_tase_holiday(date_str):
     - All Israeli PUBLIC holidays (Passover, Rosh Hashana, etc.)
     - Eves of PUBLIC holidays (TASE closes the day before each major holiday)
     - Selected OPTIONAL holidays: Purim, Memorial Day, Tisha B'Av
+    - The Friday before a Sunday that is a holiday or its eve
     - Manual closures (e.g. 2026-01-04 schedule transition)
+
+    Checked against TASE's published vacation schedules for 2026-2028:
+    https://www.tase.co.il/en/content/knowledge_center/trading_vacation_schedule
 
     Args:
         date_str: ISO date string like "2026-04-01"
@@ -54,23 +78,11 @@ def is_tase_holiday(date_str):
         return True
 
     dt = datetime.strptime(date_str, '%Y-%m-%d').date()
-    pub = _il_public(dt.year)
-
-    # Check if this date is a public holiday
-    if dt in pub:
+    if _is_holiday_or_eve(dt):
         return True
 
-    # Check if tomorrow is a public holiday (today is the eve — TASE closes)
-    tomorrow = dt + timedelta(days=1)
-    if tomorrow in _il_public(tomorrow.year):
-        return True
-
-    # Check selected optional holidays that TASE closes for
-    opt_name = _il_optional(dt.year).get(dt, '')
-    if opt_name and any(kw in opt_name for kw in _TASE_OPTIONAL_KEYWORDS):
-        return True
-
-    return False
+    is_friday = dt.weekday() == 4
+    return is_friday and _is_holiday_or_eve(dt + timedelta(days=2))
 
 
 def is_non_trading_day(date_str):
