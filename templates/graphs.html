@@ -125,7 +125,7 @@
         {% if snapshots %}
         <div id="graphsGrid" class="graphs-grid">
 
-        <!-- Chart A: Portfolio Value vs Net Invested Over Time -->
+        <!-- Chart A: Net Invested + Gain vs Net Invested Over Time -->
         <div class="card" data-chart-id="A" data-width="100" data-locked="false">
             <div class="card-header">
                 <span>{{ t.chart_portfolio_value }}</span>
@@ -356,26 +356,17 @@
             return getComputedStyle(document.documentElement).getPropertyValue(v).trim();
         }
 
-        // ── Chart A: Portfolio Value vs Net Invested ──────────────────────────
+        // ── Chart A: Net Invested + Gain vs Net Invested ──────────────────────────
         var snapLabels   = snapshots.map(function(s) { return s.date; });
+        var snapTotals   = snapshots.map(function(s) { return s.total; });
         var snapValues   = snapshots.map(function(s) { return s.total_market_value; });
         var snapInvested = snapshots.map(function(s) { return s.net_invested; });
         // Time-weighted growth factor from the server: deposits and trades don't move it.
         var snapTwr      = snapshots.map(function(s) { return s.twr; });
 
-        // Benchmark data from server (raw index closing prices aligned to snapshot dates).
+        // Return % of each index, had it received the portfolio's own deposits on the same days.
         // TA-125/TA-35 are Israeli indices — only relevant for ILS portfolios.
-        var benchmarkRaw = {% if is_agorot %}{{ benchmark|tojson }}{% else %}{}{% endif %};
-
-        // % return series: each value is cumulative return since the first valid price (0% at start)
-        function returnPct(rawSeries) {
-            var base = null;
-            return rawSeries.map(function(v) {
-                if (v === null || v === undefined) return null;
-                if (base === null) base = v;
-                return base > 0 ? +((v / base - 1) * 100).toFixed(4) : null;
-            });
-        }
+        var benchmarkPct = {% if is_agorot %}{{ benchmark|tojson }}{% else %}{}{% endif %};
 
         var ctxA = document.getElementById('portfolioValueChart').getContext('2d');
         var chartA = new Chart(ctxA, { // chart A
@@ -384,8 +375,8 @@
                 labels: snapLabels,
                 datasets: [
                     {
-                        label: T.label_portfolio_value,
-                        data: snapValues,
+                        label: T.label_invested_plus_gain,
+                        data: snapTotals,
                         borderColor: css('--accent'),
                         backgroundColor: css('--accent') + '22',
                         borderWidth: 2,
@@ -440,6 +431,9 @@
                         callbacks: {
                             label: function(ctx) {
                                 return ctx.dataset.label + ': {{ currency_symbol }}' + ctx.parsed.y.toLocaleString('{{ number_locale }}', {maximumFractionDigits: 0});
+                            },
+                            footer: function(items) {
+                                return items.length ? T.label_securities_value + ': {{ currency_symbol }}' + snapValues[items[0].dataIndex].toLocaleString('{{ number_locale }}', {maximumFractionDigits: 0}) : '';
                             }
                         }
                     },
@@ -1405,9 +1399,9 @@
         CHART_INSTANCES['G'] = chartG;
 
         // ── Chart H: Cumulative Return Comparison ─────────────────────────────
-        var portfolioPct = returnPct(snapTwr);
-        var ta125Pct     = returnPct(benchmarkRaw.ta125 || []);
-        var ta35Pct      = returnPct(benchmarkRaw.ta35  || []);
+        var portfolioPct = snapshots.map(function(s) { return s.return_pct; });  // gain over net invested
+        var ta125Pct     = benchmarkPct.ta125 || [];
+        var ta35Pct      = benchmarkPct.ta35  || [];
 
         // Fixed colors — independent of theme accent so they stay distinguishable
         // across all four themes (default blue accent, crimson, teal, slate orange).

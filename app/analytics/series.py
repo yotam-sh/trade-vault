@@ -1,6 +1,6 @@
 """Canonical portfolio time-series — one definition shared by every chart/view.
 
-The portfolio is the *securities only*. Uninvested cash is deliberately not part of any
+The portfolio is the *securities only*. A cash balance is deliberately not part of any
 figure: the broker files don't report it, and deriving it from transactions drifts (fees,
 missing deposits), which showed up as fake volatility. The concepts, defined once here:
 
@@ -12,11 +12,16 @@ missing deposits), which showed up as fake volatility. The concepts, defined onc
 4. Gain             -> value − capital. Buying or selling at market price leaves it unchanged,
                        so it moves only when prices move. It is NOT value − net invested: money
                        waiting to be reinvested isn't in the value and would read as a loss.
-5. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
-                       chained. Used for drawdown, monthly returns and index comparison, because
-                       it isn't distorted by how much money was added or taken out.
-6. Daily market %   -> ``daily_pnl / prior-close market value``.
-7. Per-day positions (allocation & by-type) -> the snapshot's stored ``positions``, so
+5. Total            -> net invested + gain: the line of the value charts. It moves only with
+                       prices, deposits and withdrawals, so a sale doesn't look like a loss, and
+                       its distance from the net-invested line is the gain. It is above the
+                       portfolio value while money from sales or deposits waits to be invested.
+6. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
+                       chained. Used for drawdown, monthly and annualized returns, because it isn't
+                       distorted by how much money was added or taken out. The cumulative
+                       return shown to the user is gain over net invested (``gain_pct``).
+7. Daily market %   -> ``daily_pnl / prior-close market value``.
+8. Per-day positions (allocation & by-type) -> the snapshot's stored ``positions``, so
                        allocation totals == by-type totals == snapshot market value.
 """
 
@@ -147,8 +152,8 @@ def _net_invested(dates, capital):
 def performance_series(start_date=None, end_date=None):
     """The canonical value/return series, sorted by date.
 
-    Each row: ``{date, value, invested, capital, flow, gain, twr}`` — ``invested`` is
-    deposits − withdrawals, ``capital`` the net money in securities, ``flow`` the money that
+    Each row: ``{date, value, invested, total, capital, flow, gain, twr}`` — ``invested``
+    is deposits − withdrawals, ``total`` invested + gain, ``capital`` the net money in securities, ``flow`` the money that
     entered securities since the previous row, ``twr`` the cumulative time-weighted return
     as a growth factor (1.0 on the first snapshot).
     """
@@ -182,6 +187,7 @@ def performance_series(start_date=None, end_date=None):
     for row, invested in zip(rows, _net_invested([r['date'] for r in rows],
                                                  [r['capital'] for r in rows])):
         row['invested'] = round(invested, 2)
+        row['total'] = round(invested + row['gain'], 2)
 
     return [r for r in rows
             if (not start_date or r['date'] >= start_date) and (not end_date or r['date'] <= end_date)]

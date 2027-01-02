@@ -109,16 +109,32 @@ def get_benchmark_data(snapshot_dates):
     return {k: _align((cache.get(k) or {}).get('prices') or {}, snapshot_dates) for k in _SYMBOLS}
 
 
-def get_benchmark_returns(snapshot_dates):
-    """``{'series': {index: [cumulative % | None]}, 'pending': bool}``.
+def _return_on_invested(prices, invested):
+    """Gain % over net invested, had every deposit bought the index that day (and every
+    withdrawal sold it). Money waits uninvested until the index has a first price."""
+    out, units, waiting, before = [], 0.0, 0.0, 0.0
+    for price, total in zip(prices, invested):
+        waiting += total - before
+        before = total
+        if not price:
+            out.append(None)
+            continue
+        units += waiting / price
+        waiting = 0.0
+        out.append(round((units * price / total - 1) * 100, 2) if total > 0 else None)
+    return out
 
-    Each series starts at 0% on the first snapshot date, like the portfolio's own line.
-    ``pending`` means a refresh is running and a later call will have newer data.
+
+def get_benchmark_returns(rows):
+    """``{'series': {index: [return % | None]}, 'pending': bool}``, aligned to ``rows``.
+
+    ``rows`` are ``{date, invested}`` dicts by date. Each index gets the portfolio's own
+    deposits and withdrawals on the same days, so its line compares with
+    ``app.analytics.series.gain_pct``. ``pending`` means a refresh is running and a later
+    call will have newer data.
     """
     from app.background import is_running
-    series = {}
-    for key, raw in get_benchmark_data(snapshot_dates).items():
-        base = next((v for v in raw if v), None)
-        series[key] = [None if (v is None or not base) else round((v / base - 1) * 100, 2)
-                       for v in raw]
+    invested = [r['invested'] for r in rows]
+    series = {key: _return_on_invested(prices, invested)
+              for key, prices in get_benchmark_data([r['date'] for r in rows]).items()}
     return {'series': series, 'pending': is_running(_JOB)}
