@@ -17,7 +17,7 @@ missing deposits), which showed up as fake volatility. The concepts, defined onc
                        its distance from the net-invested line is the gain. It is above the
                        portfolio value while money from sales or deposits waits to be invested.
 6. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
-                       chained. Used for drawdown, monthly and annualized returns, because it isn't
+                       chained. Used for drawdown and monthly returns, because it isn't
                        distorted by how much money was added or taken out. The cumulative
                        return shown to the user is gain over net invested (``gain_pct``).
 7. Daily market %   -> ``daily_pnl / prior-close market value``.
@@ -202,6 +202,46 @@ def gain_pct(row):
     if row['invested'] > 0:
         return row['gain'] / row['invested'] * 100
     return (row['twr'] - 1) * 100
+
+
+def annualized_return(perf):
+    """Yearly % that turns the owner's deposits, each from its own day, into today's total.
+
+    The money-weighted return (XIRR) of net invested against ``total``, so it goes with
+    ``gain_pct``: money added recently counts only for the time it was in. None with under
+    30 days of history (stretching a few days to a year means nothing) or no solution.
+    """
+    from datetime import date
+    days = [date.fromisoformat(r['date'][:10]) for r in perf]
+    if not days or (days[-1] - days[0]).days < 30:
+        return None
+    flows, before = [], 0.0
+    for day, row in zip(days, perf):
+        if row['invested'] != before:
+            flows.append(((days[-1] - day).days / 365.0, row['invested'] - before))
+        before = row['invested']
+
+    def _excess(growth):
+        """What the deposits would be worth at this yearly growth factor, minus the total."""
+        return sum(amount * growth ** years for years, amount in flows) - perf[-1]['total']
+
+    at_zero = _excess(1.0)                      # = −gain
+    if abs(at_zero) < 0.005:
+        return 0.0
+    # Walk away from 0% on the side of the gain until the answer is enclosed, then halve.
+    near, step = 1.0, 1.1 if at_zero < 0 else 1 / 1.1
+    while _excess(near * step) * at_zero > 0:
+        near *= step
+        if not 1e-4 < near < 1e4:
+            return None
+    far = near * step
+    for _ in range(60):
+        middle = (near + far) / 2
+        if _excess(middle) * at_zero > 0:
+            near = middle
+        else:
+            far = middle
+    return (near - 1) * 100
 
 
 def monthly_returns(perf=None):
