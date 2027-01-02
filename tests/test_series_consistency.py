@@ -72,8 +72,8 @@ def test_overview_has_no_cash():
     assert 'cash' not in get_allocation_history()[0]
 
 
-def test_total_return_ignores_uninvested_deposits():
-    """Total return compares the securities' value with the money put into securities."""
+def test_uninvested_deposits_are_not_a_loss():
+    """The gain comes from the trades; its % is over net invested (the deposits)."""
     get_db(); init_default_settings()
     from app.transactions import add_deposit
     from app.manual_portfolio import record_trade
@@ -86,14 +86,14 @@ def test_total_return_ignores_uninvested_deposits():
     materialize_position_in_snapshot(hid, 59.0)                   # now worth 590
 
     pv = get_portfolio_value()
-    assert pv['total_cost'] == 600
+    assert pv['net_invested'] == 1000
     assert pv['unrealized_pnl'] == -10
-    assert round(pv['unrealized_pnl_pct'], 4) == round(-10 / 600 * 100, 4)
+    assert round(pv['unrealized_pnl_pct'], 4) == round(-10 / 1000 * 100, 4)
 
 
 def test_daily_pnl_derived_when_snapshot_pnl_zero():
     """Manual/US snapshots store total_daily_pnl=0; the daily change is derived from the
-    change in gain Δ(value − invested) instead of reading a flat 0."""
+    change in gain Δ(value − capital) instead of reading a flat 0."""
     get_db(); init_default_settings()
     from app.transactions import add_deposit
     from app.manual_portfolio import record_trade

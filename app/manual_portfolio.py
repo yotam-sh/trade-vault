@@ -79,6 +79,62 @@ def record_trade(holding_id, action, date, shares, price, commission=0):
     return txn_id
 
 
+# Yahoo quote types that can be held, mapped to our security types.
+_YAHOO_TYPES = {'EQUITY': 'stock', 'ETF': 'etf', 'MUTUALFUND': 'mutual_fund'}
+
+
+def _yahoo_search(query):
+    """Raw Yahoo Finance symbol search (network)."""
+    import yfinance as yf
+    return yf.Search(query, max_results=10).quotes
+
+
+def _yahoo_listing(symbol):
+    """``{currency, type}`` of a Yahoo symbol, or None if it can't be looked up (network)."""
+    import yfinance as yf
+    try:
+        fast = yf.Ticker(symbol).fast_info
+        if not fast.last_price:
+            return None
+        return {'currency': fast.currency, 'type': fast.quote_type}
+    except Exception:
+        return None
+
+
+def search_securities(query):
+    """Securities on Yahoo Finance matching ``query``: ``[{symbol, name, exchange}]``."""
+    try:
+        quotes = _yahoo_search(query)
+    except Exception:
+        return []
+    return [{'symbol': q['symbol'],
+             'name': q.get('longname') or q.get('shortname') or q['symbol'],
+             'exchange': q.get('exchDisp') or ''}
+            for q in quotes if q.get('symbol') and q.get('quoteType') in _YAHOO_TYPES][:6]
+
+
+def add_security(symbol, name, currency):
+    """Add a security the portfolio has never held, by Yahoo symbol. Returns its holding id.
+
+    Raises LookupError when Yahoo doesn't know the symbol and ValueError when it trades in
+    another currency: prices are stored as quoted, so they must match the portfolio's.
+    """
+    from app.holdings import add_holding, get_holding_by_ticker
+    symbol = (symbol or '').strip().upper()
+    existing = get_holding_by_ticker(symbol)
+    if existing:
+        return existing.doc_id
+    listing = _yahoo_listing(symbol)
+    if not listing or listing['type'] not in _YAHOO_TYPES:
+        raise LookupError(symbol)
+    if listing['currency'] != currency:
+        raise ValueError(listing['currency'])
+    name = (name or '').replace('<', '').replace('>', '').strip()[:120] or symbol
+    return add_holding(tase_symbol=symbol, name_he=name, name_en=name, ticker=symbol,
+                       security_type=_YAHOO_TYPES[listing['type']], currency=currency,
+                       exchange='US' if currency == 'USD' else None)
+
+
 def _pick_session_price(info):
     """Choose (session, price) from a yfinance info dict using ``market_state``.
 

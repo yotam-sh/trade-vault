@@ -269,7 +269,7 @@
   }
 
   // ---- Quick-Add drawer ---------------------------------------------------
-  var qaHoldings = null;
+  var qaHoldings = null, qaNew = null, qaSearchTimer = null, qaSearchSeq = 0;
   function csrf() { var m = document.querySelector('meta[name="csrf-token"]'); return m ? m.content : ''; }
   function qaKind() { var b = document.querySelector('#tv-qa-kind button.active'); return b ? b.dataset.value : 'buy'; }
   function qaIsTrade() { return ['buy', 'sell'].indexOf(qaKind()) !== -1; }
@@ -304,30 +304,53 @@
     openDrawer('tv-quickadd-drawer');
     var d = qaEl('tv-qa-date'); if (d && !d.value) d.value = new Date().toISOString().slice(0, 10);
     qaUpdateMode();
-    if (qaHoldings === null) {
-      fetch('/api/holdings-lookup').then(function (r) { return r.json(); })
-        .then(function (list) { qaHoldings = list || []; }).catch(function () { qaHoldings = []; });
-    }
+    if (qaHoldings === null) qaLoadHoldings();
+  }
+  function qaLoadHoldings() {
+    fetch('/api/holdings-lookup').then(function (r) { return r.json(); })
+      .then(function (list) { qaHoldings = list || []; }).catch(function () { qaHoldings = []; });
   }
   function qaResetSuccess() {
     var form = qaEl('tv-qa-form'), ok = qaEl('tv-qa-success');
     if (form) form.style.display = '';
     if (ok) ok.style.display = 'none';
   }
-  function qaShowAutocomplete(q) {
+  function qaEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
+  }
+  // Held securities show at once; for a buy, securities not held yet follow from Yahoo.
+  function qaShowAutocomplete(text) {
     var box = qaEl('tv-qa-ac'); if (!box || !qaHoldings) return;
-    q = (q || '').trim().toLowerCase();
+    var q = (text || '').trim().toLowerCase(), seq = ++qaSearchSeq;
+    clearTimeout(qaSearchTimer);
     var matches = q ? qaHoldings.filter(function (h) {
       return (h.name + ' ' + h.symbol).toLowerCase().indexOf(q) !== -1;
     }).slice(0, 6) : [];
-    if (!matches.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
     var sym = document.body.dataset.currency || '';
-    box.innerHTML = matches.map(function (h) {
+    var held = matches.map(function (h) {
       return '<button type="button" class="tv-ac-item" data-id="' + h.id + '" data-price="' + h.price + '">' +
-        '<span class="tv-mover-sym">' + h.symbol + '</span> <span class="tv-mover-name">' + h.name + '</span>' +
+        '<span class="tv-mover-sym">' + qaEsc(h.symbol) + '</span> <span class="tv-mover-name">' + qaEsc(h.name) + '</span>' +
         '<span class="tv-ac-price mono">' + TV.fmtMoney(h.price, sym) + '</span></button>';
     }).join('');
-    box.style.display = 'block';
+    function show(extra) { box.innerHTML = held + extra; box.style.display = held + extra ? 'block' : 'none'; }
+    function note(msg) { return '<div class="tv-ac-note" role="status">' + qaEsc(msg) + '</div>'; }
+    if (!q || qaKind() !== 'buy' || !('searchNew' in qaEl('tv-qa-symbol').dataset)) { show(''); return; }
+    show(note((T && T.qa_searching) || 'Searching...'));
+    qaSearchTimer = setTimeout(function () {
+      fetch('/api/quick-add/search?q=' + encodeURIComponent(q)).then(function (r) { return r.json(); })
+        .catch(function () { return []; })
+        .then(function (list) {
+          if (seq !== qaSearchSeq) return;   // the text changed or a match was picked meanwhile
+          var have = qaHoldings.map(function (h) { return h.symbol; });
+          var fresh = list.filter(function (s) { return have.indexOf(s.symbol) === -1; });
+          show(fresh.map(function (s) {
+            return '<button type="button" class="tv-ac-item" data-symbol="' + qaEsc(s.symbol) + '">' +
+              '<span class="tv-mover-sym">' + qaEsc(s.symbol) + '</span> <span class="tv-mover-name">' + qaEsc(s.name) + '</span>' +
+              '<span class="tv-ac-price">' + qaEsc(s.exchange) + '</span>' +
+              '<span class="tv-sym-chip">' + qaEsc((T && T.qa_new_security) || 'New') + '</span></button>';
+          }).join('') || (held ? '' : note((T && T.qa_no_matches) || 'No securities found')));
+        });
+    }, 350);
   }
   function qaSubmit() {
     var kind = qaKind(), err = qaEl('tv-qa-error');
@@ -336,7 +359,8 @@
       payload.holding_id = qaEl('tv-qa-holding-id').value;
       payload.shares = qaEl('tv-qa-qty').value;
       payload.price = qaEl('tv-qa-price').value;
-      if (!payload.holding_id) { err.textContent = (T && T.qa_pick_symbol) || 'Pick a symbol'; err.style.display = ''; return; }
+      if (!payload.holding_id && qaNew && kind === 'buy') { payload.symbol = qaNew.symbol; payload.name = qaNew.name; }
+      if (!payload.holding_id && !payload.symbol) { err.textContent = (T && T.qa_pick_symbol) || 'Pick a symbol'; err.style.display = ''; return; }
     } else {
       payload.amount = qaEl('tv-qa-amount').value;
     }
@@ -367,21 +391,24 @@
     });
     var symInput = qaEl('tv-qa-symbol');
     if (symInput) symInput.addEventListener('input', function () {
-      qaEl('tv-qa-holding-id').value = '';
+      qaEl('tv-qa-holding-id').value = ''; qaNew = null;
       qaShowAutocomplete(symInput.value);
     });
     var ac = qaEl('tv-qa-ac');
     if (ac) ac.addEventListener('click', function (e) {
       var it = e.target.closest('.tv-ac-item'); if (!it) return;
-      qaEl('tv-qa-holding-id').value = it.dataset.id;
-      symInput.value = it.querySelector('.tv-mover-name').textContent;
-      qaEl('tv-qa-price').value = it.dataset.price;
+      var name = it.querySelector('.tv-mover-name').textContent;
+      clearTimeout(qaSearchTimer); qaSearchSeq++;
+      qaNew = it.dataset.symbol ? { symbol: it.dataset.symbol, name: name } : null;
+      qaEl('tv-qa-holding-id').value = it.dataset.id || '';
+      symInput.value = qaNew ? qaNew.symbol + ' · ' + name : name;
+      qaEl('tv-qa-price').value = it.dataset.price || '';
       ac.style.display = 'none';
       qaRecalcTotal();
     });
     var rec = qaEl('tv-qa-record'); if (rec) rec.addEventListener('click', qaSubmit);
     var again = qaEl('tv-qa-again'); if (again) again.addEventListener('click', function () {
-      qaResetSuccess();
+      qaResetSuccess(); qaNew = null; qaLoadHoldings();
       qaEl('tv-qa-symbol').value = ''; qaEl('tv-qa-holding-id').value = '';
       qaEl('tv-qa-qty').value = ''; qaEl('tv-qa-price').value = ''; qaEl('tv-qa-amount').value = '';
       qaRecalcTotal();

@@ -178,7 +178,7 @@
           <div id="tv-qa-trade-fields" style="margin-top:16px;">
             <label class="tv-overline">{{ t.qa_symbol if t.qa_symbol else 'Symbol' }}</label>
             <div class="tv-qa-ac-wrap">
-              <input type="text" class="tv-input" id="tv-qa-symbol" autocomplete="off" placeholder="{{ t.search_placeholder if t.search_placeholder else '' }}" style="margin-top:6px;">
+              <input type="text" class="tv-input" id="tv-qa-symbol" autocomplete="off"{% if not is_agorot %} data-search-new{% endif %} placeholder="{{ t.search_placeholder if t.search_placeholder else '' }}" style="margin-top:6px;">
               <input type="hidden" id="tv-qa-holding-id">
               <div class="tv-ac" id="tv-qa-ac"></div>
             </div>
