@@ -524,7 +524,7 @@ def require_admin(f):
     return decorated
 
 
-APP_VERSION = '0.8.9'
+APP_VERSION = '0.8.10'
 
 
 _DEFAULT_DISPLAY_PREFS_HE = {

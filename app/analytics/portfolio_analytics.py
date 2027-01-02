@@ -253,8 +253,8 @@ def get_analytics(lang='he'):
 
     Returns summary stats + chart-ready series, or None when there is no history.
     """
-    from datetime import date
-    from app.analytics.series import performance_series, daily_changes, monthly_returns, gain_pct
+    from app.analytics.series import (
+        performance_series, daily_changes, monthly_returns, gain_pct, annualized_return)
     from app.analytics.daily_analytics import get_historical_performance, month_name
 
     perf = performance_series()
@@ -290,12 +290,7 @@ def get_analytics(lang='he'):
     losses = sum(1 for _, c in day_items if (c.get('change_pct') or 0) < 0)
     win_rate = round(wins / (wins + losses) * 100, 1) if (wins + losses) else 0
 
-    # Annualized time-weighted return. Extrapolating a few days to a year is
-    # meaningless, so it needs at least a month of history.
-    span = (date.fromisoformat(perf[-1]['date']) - date.fromisoformat(perf[0]['date'])).days
-    annualized = None
-    if span >= 30:
-        annualized = round((perf[-1]['twr'] ** (365.0 / span) - 1) * 100, 2)
+    annualized = annualized_return(perf)
 
     # P&L by position: top 5 winners + bottom 5 losers (dedup when ≤10 holdings).
     ov = get_overview(lang) or {'holdings': []}
@@ -318,7 +313,7 @@ def get_analytics(lang='he'):
     return {
         'summary': {
             'total_return_pct': round(gain_pct(perf[-1]), 2),
-            'annualized': annualized,
+            'annualized': None if annualized is None else round(annualized, 2),
             'best_month': best_month,
             'worst_month': worst_month,
             'max_drawdown': drawdown['max'],

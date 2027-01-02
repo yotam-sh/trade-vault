@@ -7,7 +7,7 @@ from app.settings import init_default_settings
 from app.holdings import add_holding
 from app.snapshots import create_snapshot
 from app.transactions import add_buy, add_sell, add_deposit, add_withdrawal, add_dividend
-from app.analytics.series import performance_series, monthly_returns, daily_changes, gain_pct
+from app.analytics.series import performance_series, monthly_returns, daily_changes, gain_pct, annualized_return
 from app.analytics.portfolio_analytics import get_analytics
 
 
@@ -191,6 +191,30 @@ def test_no_drawdown_path_at_a_new_high(hid):
 def test_annualized_needs_a_month_of_history(hid):
     _history(hid, {'2026-03-02': 100, '2026-03-04': 110})
     assert get_analytics('en')['summary']['annualized'] is None
+
+
+def _row(date, invested, total):
+    return {'date': date, 'invested': invested, 'total': total}
+
+
+def test_annualized_counts_each_deposit_from_its_day():
+    # A year at +20%: 1000 from the start and 1000 that came half-way.
+    total = 1000 * 1.2 + 1000 * 1.2 ** (182 / 365)
+    perf = [_row('2026-01-01', 1000, 1000), _row('2026-07-03', 2000, 2100), _row('2027-01-01', 2000, total)]
+    assert annualized_return(perf) == pytest.approx(20)
+    # A large deposit on the last day changes the gain % but not the yearly rate.
+    perf.append(_row('2027-01-01', 52000, total + 50000))
+    assert annualized_return(perf) == pytest.approx(20)
+
+
+def test_annualized_with_a_loss_a_withdrawal_or_no_gain():
+    assert annualized_return([_row('2026-01-01', 1000, 1000), _row('2027-01-01', 1000, 700)]) == pytest.approx(-30)
+    # 500 of 1000 taken out after half a year at +10% a year.
+    left = 1000 * 1.1 - 500 * 1.1 ** (184 / 365)
+    assert annualized_return([_row('2026-01-01', 1000, 1000), _row('2026-07-01', 500, 548),
+                              _row('2027-01-01', 500, left)]) == pytest.approx(10)
+    assert annualized_return([_row('2026-01-01', 1000, 1000), _row('2027-01-01', 1000, 1000)]) == 0
+    assert annualized_return([_row('2026-01-01', 1000, 1000), _row('2027-01-01', 1000, 0)]) is None
 
 
 def test_potential_tax_uses_open_positions_only(hid):
