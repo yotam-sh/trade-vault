@@ -13,8 +13,13 @@
       <select name="currency" aria-label="{{ t.portfolio_col_currency }}" class="tv-input" style="width:auto;">
         {% for code, label in currencies %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
       </select>
+      <select name="updates" aria-label="{{ t.portfolio_col_updates }}" class="tv-input" style="width:auto;">
+        <option value="auto">{{ t.portfolio_updates_auto }}</option>
+        <option value="manual">{{ t.portfolio_updates_manual }}</option>
+      </select>
       <button type="submit" class="tv-btn tv-btn-primary">{{ tv_icon('plus', 16) }} <span>{{ t.portfolio_new }}</span></button>
     </form>
+    <p class="tv-page-sub" style="margin:10px 0 0;">{{ t.portfolio_updates_hint }}</p>
   </div>
 </div>
 
@@ -26,6 +31,7 @@
         <tr>
           <th>{{ t.portfolio_col_name }}</th>
           <th>{{ t.portfolio_col_currency }}</th>
+          <th>{{ t.portfolio_col_updates }}</th>
           <th class="tv-hide-sm">{{ t.portfolio_col_created }}</th>
           <th class="tv-hide-sm">{{ t.portfolio_col_holdings }}</th>
           <th>{{ t.portfolio_col_actions }}</th>
@@ -48,7 +54,20 @@
               </select>
             </form>
           </td>
-          <td class="mono tv-hide-sm">{{ p.created_at[:10] if p.created_at else '—' }}</td>
+          <td style="text-align:start;">
+            {% if p.can_auto %}
+            <form method="post" action="{{ url_for('portfolio_updates') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="portfolio_id" value="{{ p.id }}">
+              <select name="updates" aria-label="{{ t.portfolio_col_updates }}" onchange="this.form.submit()" class="tv-input tv-btn-sm" style="width:auto; height:30px;">
+                <option value="auto" {% if p.updates == 'auto' %}selected{% endif %}>{{ t.portfolio_updates_auto }}</option>
+                <option value="manual" {% if p.updates == 'manual' %}selected{% endif %}>{{ t.portfolio_updates_manual }}</option>
+              </select>
+            </form>
+            {% else %}{{ t.portfolio_updates_files }}{% endif %}
+            {% if p.stats.last_date %}<div class="tv-page-sub" style="margin-top:4px;">{{ t.portfolio_col_last_snapshot }}: <span class="mono" style="white-space:nowrap;">{{ p.stats.last_date }}</span></div>{% endif %}
+          </td>
+          <td class="mono tv-hide-sm" style="white-space:nowrap;">{{ p.created_at[:10] if p.created_at else '—' }}</td>
           <td class="tv-num tv-hide-sm">{{ p.stats.holdings }}</td>
           <td style="text-align:start;">
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">

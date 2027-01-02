@@ -156,7 +156,7 @@
   bfBtn.addEventListener('click', function () {
     fetch('/maintenance/rebuild-history', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' } }).then(function (r) { return r.json(); }).then(function (d) {
       if (d.started) { bfBtn.disabled = true; bfBox.style.display = 'block'; bfText.textContent = '⏳ {{ t.rebuild_history_running }}'; bfStart(); }
-      else { bfBox.style.display = 'block'; bfText.textContent = d.reason === 'already_running' ? '⚠ {{ t.rebuild_history_running }}' : '⚠ Failed to start'; }
+      else { bfBox.style.display = 'block'; bfText.textContent = d.reason === 'already_running' ? '⚠ {{ t.rebuild_history_running }}' : d.reason === 'prices_from_files' ? '⚠ {{ t.prices_from_files }}' : '⚠ Failed to start'; }
     });
   });
 })();

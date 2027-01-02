@@ -116,6 +116,46 @@ def set_currency(pid, code):
     return False
 
 
+# How a portfolio's daily values arrive.
+UPDATE_AUTO = 'auto'      # Yahoo Finance, every US trading day, gaps filled in
+UPDATE_MANUAL = 'manual'  # only when the user imports a file or refreshes prices
+
+
+def can_auto_update(currency):
+    """Automatic updates use Yahoo prices on US trading days. ILS portfolios are left out:
+    Yahoo quotes TASE prices in agorot, and their values come from the IBI files."""
+    from app.currency import is_agorot
+    return not is_agorot(currency)
+
+
+def get_update_mode(pid):
+    """``UPDATE_AUTO`` or ``UPDATE_MANUAL`` for `pid`.
+
+    A portfolio with no choice stored yet keeps doing what it did before the setting
+    existed: automatic, unless daily files are imported into it.
+    """
+    entry = get_portfolio(pid) or {}
+    if not can_auto_update(entry.get('currency', 'ILS')):
+        return UPDATE_MANUAL
+    if entry.get('updates') in (UPDATE_AUTO, UPDATE_MANUAL):
+        return entry['updates']
+    from app.backfill import imported_days
+    with connection.using_portfolio(pid):
+        return UPDATE_MANUAL if imported_days() else UPDATE_AUTO
+
+
+def set_update_mode(pid, mode):
+    """Store the update mode of `pid`. Returns False for an unknown or unavailable choice."""
+    reg = _load()
+    for p in reg['portfolios']:
+        if p['id'] == pid and (mode == UPDATE_MANUAL
+                               or (mode == UPDATE_AUTO and can_auto_update(p['currency']))):
+            p['updates'] = mode
+            _save(reg)
+            return True
+    return False
+
+
 def portfolio_stats(pid):
     """Lightweight counts for the management table (read-only, no migrations)."""
     from app.connection import (

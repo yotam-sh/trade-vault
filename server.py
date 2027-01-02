@@ -524,7 +524,7 @@ def require_admin(f):
     return decorated
 
 
-APP_VERSION = '0.8.7'
+APP_VERSION = '0.8.8'
 
 
 _DEFAULT_DISPLAY_PREFS_HE = {
@@ -766,6 +766,7 @@ def portfolio_new():
         return redirect(request.referrer or url_for('index'))
     currency = (request.form.get('currency') or 'ILS').strip()
     pid = portfolios.create_portfolio(name, currency=currency)
+    portfolios.set_update_mode(pid, request.form.get('updates') or portfolios.UPDATE_AUTO)
     session['portfolio_id'] = pid  # switch to the new portfolio
     flash(_t('portfolio_created', lang, name=name), 'success')
     return redirect(url_for('index'))
@@ -800,6 +801,21 @@ def portfolio_currency():
     code = request.form.get('currency', '')
     if portfolios.set_currency(pid, code):
         flash(_t('portfolio_currency_saved', lang), 'success')
+    return redirect(request.referrer or url_for('settings_portfolios'))
+
+
+@app.route('/portfolio/updates', methods=['POST'])
+def portfolio_updates():
+    """Choose whether a portfolio updates itself from Yahoo or only by hand."""
+    from app import portfolios
+    from app.backfill import fill_gaps_in_background
+    from app.connection import using_portfolio
+    lang = _get_lang()
+    pid = request.form.get('portfolio_id', '')
+    if portfolios.set_update_mode(pid, request.form.get('updates', '')):
+        flash(_t('portfolio_updates_saved', lang), 'success')
+        with using_portfolio(pid):
+            fill_gaps_in_background()
     return redirect(request.referrer or url_for('settings_portfolios'))
 
 
@@ -844,6 +860,7 @@ def holdings_new():
     try:
         record_trade(hid, 'buy', date, shares, price, commission=commission)
         materialize_position_in_snapshot(hid, price)  # show at entered price
+        _update_after_trade()
         flash(_t('position_added', lang, name=name or ticker), 'success')
     except ValueError as e:
         flash(str(e) or _t('flash_trade_error', lang), 'error')
@@ -868,6 +885,7 @@ def trades_new():
         commission = float(request.form.get('commission') or 0)
         record_trade(hid, action, date, shares, price, commission=commission)
         materialize_position_in_snapshot(hid, price)  # upsert/remove at entered price
+        _update_after_trade()
         flash(_t('trade_added', lang), 'success')
     except ValueError as e:
         flash(str(e) or _t('flash_trade_error', lang), 'error')
@@ -884,6 +902,9 @@ def portfolio_refresh_prices():
     """Price open positions from Yahoo Finance and write today's snapshot (manual books)."""
     from app.manual_portfolio import refresh_prices_and_snapshot
     lang = _get_lang()
+    if not _uses_yahoo_prices():
+        flash(_t('prices_from_files', lang), 'warning')
+        return redirect(request.referrer or url_for('index'))
     try:
         res = refresh_prices_and_snapshot()
         flash(_t('prices_refreshed', lang, positions=res['positions'],
@@ -918,6 +939,8 @@ def settings_portfolios():
         'is_active': p['id'] == active_id,
         'is_default': p['id'] == default,
         'stats': portfolios.portfolio_stats(p['id']),
+        'updates': portfolios.get_update_mode(p['id']),
+        'can_auto': portfolios.can_auto_update(p['currency']),
     } for p in plist]
     from app.currency import SUPPORTED as _currencies
     return render_template('portfolios.html', rows=rows, can_delete=len(plist) > 1,
@@ -927,6 +950,8 @@ def settings_portfolios():
 @app.route('/')
 def index():
     from app.analytics import chart_cache
+    from app.backfill import fill_gaps_in_background
+    fill_gaps_in_background()
     overview = chart_cache.overview(_get_lang())
     portfolio = overview['portfolio'] if overview else None
     return render_template('index.html', portfolio=portfolio, ov=overview,
@@ -1069,6 +1094,12 @@ def upload_daily():
     flush_db()
     _spawn_chart_warm()
     return redirect(url_for('index'))
+
+
+def _update_after_trade():
+    """Bring an automatic portfolio's history in line with its trades, in the background."""
+    from app.backfill import update_after_trade
+    update_after_trade()
 
 
 def _spawn_chart_warm():
@@ -1370,6 +1401,7 @@ def update_transaction_price_route(doc_id):
         return jsonify({'error': 'transaction not found'}), 404
     from app.recompute import recompute_after_trade_change
     recompute_after_trade_change()  # FIFO replay (also flushes)
+    _update_after_trade()
     return jsonify({'success': True})
 
 
@@ -1386,6 +1418,7 @@ def delete_transaction_route(doc_id):
         recompute_cashflows()
     else:
         recompute_after_trade_change()  # rebuild lots/P&L after the delete
+        _update_after_trade()
     return jsonify({'success': True})
 
 
@@ -1582,13 +1615,13 @@ def api_holdings_lookup():
     return jsonify(items)
 
 
-def _can_add_securities():
-    """Quick-Add can add new securities by Yahoo symbol, except in an ILS portfolio: Yahoo
-    quotes TASE prices in agorot, and those securities come from the IBI files."""
+def _uses_yahoo_prices():
+    """Whether the active portfolio can be priced from Yahoo Finance. An ILS one can't: Yahoo
+    quotes TASE prices in agorot, and its securities and values come from the IBI files."""
     from app import portfolios
     from app.connection import current_portfolio_id
-    from app.currency import is_agorot
-    return not is_agorot(portfolios.get_currency(current_portfolio_id() or portfolios.default_id()))
+    return portfolios.can_auto_update(
+        portfolios.get_currency(current_portfolio_id() or portfolios.default_id()))
 
 
 @app.route('/api/quick-add/search')
@@ -1596,7 +1629,7 @@ def api_quick_add_search():
     """Yahoo Finance matches for a security the portfolio doesn't hold yet."""
     from app.manual_portfolio import search_securities
     q = request.args.get('q', '').strip()
-    return jsonify(search_securities(q) if q and _can_add_securities() else [])
+    return jsonify(search_securities(q) if q and _uses_yahoo_prices() else [])
 
 
 def _quick_add_security(data, lang):
@@ -1605,7 +1638,7 @@ def _quick_add_security(data, lang):
     from app.connection import current_portfolio_id
     from app.manual_portfolio import add_security
     symbol = str(data.get('symbol') or '').strip().upper()
-    if not symbol or not _can_add_securities():
+    if not symbol or not _uses_yahoo_prices():
         raise ValueError(_t('qa_pick_symbol', lang))
     currency = portfolios.get_currency(current_portfolio_id() or portfolios.default_id())
     try:
@@ -1647,6 +1680,7 @@ def api_quick_add():
             record_trade(hid, kind, date_str, shares, price, commission=commission)
             materialize_position_in_snapshot(hid, price)
             flush_db()
+            _update_after_trade()
             message = _t('trade_added', lang)
         elif kind in ('deposit', 'withdraw'):
             amount = float(data.get('amount'))
@@ -2117,6 +2151,11 @@ def maintenance_rebuild_history():
     """Kick off a background rebuild of the active portfolio's daily history."""
     lang = _get_lang()
     is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    if not _uses_yahoo_prices():
+        if is_ajax:
+            return jsonify({'started': False, 'reason': 'prices_from_files'})
+        flash(_t('prices_from_files', lang), 'warning')
+        return redirect(url_for('maintenance'))
     with _backfill_lock:
         if _backfill_status.get('running'):
             if is_ajax:
