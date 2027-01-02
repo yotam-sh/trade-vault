@@ -5,16 +5,18 @@ figure: the broker files don't report it, and deriving it from transactions drif
 missing deposits), which showed up as fake volatility. The concepts, defined once here:
 
 1. Portfolio value  -> ``total_market_value`` of the snapshot (what the securities are worth).
-2. Invested         -> net money put into securities up to a date:
+2. Net invested     -> deposits − withdrawals up to a date: what the owner put in. Selling or
+                       receiving a dividend never moves it. This is the figure shown to the user.
+3. Capital          -> net money placed in securities, used only to work out the gain:
                        buys (+commission) − sells (−commission) − dividends received (net of tax).
-                       Deposits/withdrawals don't move it; only trades and dividends do.
-3. Gain             -> value − invested. Buying or selling at market price leaves it unchanged,
-                       so it moves only when prices move.
-4. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
+4. Gain             -> value − capital. Buying or selling at market price leaves it unchanged,
+                       so it moves only when prices move. It is NOT value − net invested: money
+                       waiting to be reinvested isn't in the value and would read as a loss.
+5. Performance path -> time-weighted return (TWR): each period's Δgain over the capital at work,
                        chained. Used for drawdown, monthly returns and index comparison, because
                        it isn't distorted by how much money was added or taken out.
-5. Daily market %   -> ``daily_pnl / prior-close market value``.
-6. Per-day positions (allocation & by-type) -> the snapshot's stored ``positions``, so
+6. Daily market %   -> ``daily_pnl / prior-close market value``.
+7. Per-day positions (allocation & by-type) -> the snapshot's stored ``positions``, so
                        allocation totals == by-type totals == snapshot market value.
 """
 
@@ -112,10 +114,41 @@ def _flows_by_snapshot(snaps):
     return flows
 
 
+def _net_invested(dates, capital):
+    """Deposits minus withdrawals up to each date, aligned to ``dates``.
+
+    A portfolio with no deposit on record (a manual one where only trades were entered)
+    gets the smallest deposits that could have paid for its purchases, so there too a sale
+    doesn't lower the figure. ``capital`` is the net money in securities at each date.
+    """
+    from bisect import bisect_left
+    from app.transactions import list_transactions
+
+    def _cumulative(type_):
+        steps = [0.0] * (len(dates) + 1)
+        for t in list_transactions(type_=type_):
+            steps[bisect_left(dates, t['date'][:10])] += _num(t.get('total_amount'))
+        out, running = [], 0.0
+        for step in steps[:-1]:
+            running += step
+            out.append(running)
+        return out, any(steps)
+
+    deposits, recorded = _cumulative('deposit')
+    withdrawals, _ = _cumulative('withdrawal')
+    if not recorded:
+        deposits, needed = [], 0.0
+        for cap, out in zip(capital, withdrawals):
+            needed = max(needed, cap + out)
+            deposits.append(needed)
+    return [d - w for d, w in zip(deposits, withdrawals)]
+
+
 def performance_series(start_date=None, end_date=None):
     """The canonical value/return series, sorted by date.
 
-    Each row: ``{date, value, invested, flow, gain, twr}`` — ``flow`` is the money that
+    Each row: ``{date, value, invested, capital, flow, gain, twr}`` — ``invested`` is
+    deposits − withdrawals, ``capital`` the net money in securities, ``flow`` the money that
     entered securities since the previous row, ``twr`` the cumulative time-weighted return
     as a growth factor (1.0 on the first snapshot).
     """
@@ -125,12 +158,12 @@ def performance_series(start_date=None, end_date=None):
 
     flows = _flows_by_snapshot(snaps)
     rows = []
-    invested, index = 0.0, 1.0
+    capital, index = 0.0, 1.0
     prev_value = prev_gain = None
     for snap, flow in zip(snaps, flows):
         value = snap['total_market_value']
-        invested += flow
-        gain = value - invested
+        capital += flow
+        gain = value - capital
         if prev_value is not None:
             # New money works from the start of the period; withdrawn money worked until its end.
             base = prev_value + max(flow, 0)
@@ -139,22 +172,26 @@ def performance_series(start_date=None, end_date=None):
         rows.append({
             'date': snap['date'],
             'value': round(value, 2),
-            'invested': round(invested, 2),
+            'capital': round(capital, 2),
             'flow': round(flow, 2),
             'gain': round(gain, 2),
             'twr': index,
         })
         prev_value, prev_gain = value, gain
 
+    for row, invested in zip(rows, _net_invested([r['date'] for r in rows],
+                                                 [r['capital'] for r in rows])):
+        row['invested'] = round(invested, 2)
+
     return [r for r in rows
             if (not start_date or r['date'] >= start_date) and (not end_date or r['date'] <= end_date)]
 
 
 def gain_pct(row):
-    """Total return % of a performance row: gain over invested money.
+    """Total return % of a performance row: gain over net invested.
 
-    Once sales have returned everything that was put in there is no invested base left to
-    divide by, so the time-weighted return is used instead.
+    Once everything that was put in has been withdrawn there is no base left to divide by,
+    so the time-weighted return is used instead.
     """
     if row['invested'] > 0:
         return row['gain'] / row['invested'] * 100

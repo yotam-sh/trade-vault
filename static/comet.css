@@ -285,6 +285,7 @@ a:hover{color:var(--accent-hover);}
 .tv-ac-item:hover{background:var(--surface-hover);}
 .tv-ac-item .tv-mover-name{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
 .tv-ac-price{color:var(--text-muted); font-size:var(--fs-xs);}
+.tv-ac-note{padding:8px 10px; color:var(--text-muted); font-size:var(--fs-sm);}
 .tv-drawer-body label.tv-overline{display:block;}
 
 /* ============================================================ Analytics ============================================================ */

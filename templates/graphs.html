@@ -360,6 +360,8 @@
         var snapLabels   = snapshots.map(function(s) { return s.date; });
         var snapValues   = snapshots.map(function(s) { return s.total_market_value; });
         var snapInvested = snapshots.map(function(s) { return s.net_invested; });
+        // Time-weighted growth factor from the server: deposits and trades don't move it.
+        var snapTwr      = snapshots.map(function(s) { return s.twr; });
 
         // Benchmark data from server (raw index closing prices aligned to snapshot dates).
         // TA-125/TA-35 are Israeli indices — only relevant for ILS portfolios.
@@ -372,16 +374,6 @@
                 if (v === null || v === undefined) return null;
                 if (base === null) base = v;
                 return base > 0 ? +((v / base - 1) * 100).toFixed(4) : null;
-            });
-        }
-
-        // P&L return: (market_value - net_invested) / net_invested × 100
-        // Excludes deposit-driven value jumps — shows pure gain/loss on invested capital.
-        function portfolioReturnPct(values, invested) {
-            return values.map(function(v, i) {
-                var ni = invested[i];
-                if (v === null || v === undefined || !ni || ni === 0) return null;
-                return +((v / ni - 1) * 100).toFixed(4);
             });
         }
 
@@ -648,15 +640,11 @@
         });
 
         // ── Chart D: Drawdown from Peak ───────────────────────────────────────
-        // TWR drawdown: strips deposits/withdrawals so only market moves drive the chart.
-        var twrIdx = 1.0, twrPeak = 1.0;
-        var drawdowns = snapValues.map(function(v, i) {
-            if (i > 0 && snapValues[i - 1] > 0) {
-                var cf = (snapInvested[i] || 0) - (snapInvested[i - 1] || 0);
-                twrIdx *= 1 + (v - snapValues[i - 1] - cf) / snapValues[i - 1];
-            }
-            if (twrIdx > twrPeak) twrPeak = twrIdx;
-            return twrPeak > 0 ? +((twrIdx / twrPeak - 1) * 100).toFixed(3) : 0;
+        // Fall of the time-weighted return from its highest point so far.
+        var twrPeak = 1.0;
+        var drawdowns = snapTwr.map(function(v) {
+            if (v > twrPeak) twrPeak = v;
+            return +((v / twrPeak - 1) * 100).toFixed(3);
         });
 
         var ctxD = document.getElementById('drawdownChart').getContext('2d');
@@ -1417,7 +1405,7 @@
         CHART_INSTANCES['G'] = chartG;
 
         // ── Chart H: Cumulative Return Comparison ─────────────────────────────
-        var portfolioPct = portfolioReturnPct(snapValues, snapInvested);
+        var portfolioPct = returnPct(snapTwr);
         var ta125Pct     = returnPct(benchmarkRaw.ta125 || []);
         var ta35Pct      = returnPct(benchmarkRaw.ta35  || []);
 

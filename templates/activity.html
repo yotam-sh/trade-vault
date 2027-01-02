@@ -15,7 +15,7 @@
 } %}
 
 {% block content %}
-{% set editable_count = rows | selectattr('id') | selectattr('kind', 'in', ['buy', 'sell']) | list | length %}
+{% set editable_count = rows | selectattr('id') | selectattr('kind', 'in', ['buy', 'sell', 'deposit', 'withdraw']) | list | length %}
 <div class="tv-page-head">
   <div>
     <h1>{{ t.nav_activity if t.nav_activity else t.nav_transactions }}</h1>
@@ -42,7 +42,8 @@
   <div class="tv-activity" id="tv-activity-list">
     {% for r in rows %}
     {% set meta = kind_meta.get(r.kind, ('plus', r.kind)) %}
-    {% set editable = r.kind in ('buy', 'sell') and r.id %}
+    {% set is_trade = r.kind in ('buy', 'sell') %}
+    {% set editable = (is_trade or r.kind in ('deposit', 'withdraw')) and r.id %}
     <div class="tv-act-item" data-kind="{{ r.group }}">
       <div class="tv-act-row">
         <span class="tv-act-tile {{ r.kind }}">{{ tv_icon(meta[0], 18) }}</span>
@@ -61,9 +62,11 @@
       </div>
       {% if editable %}
       <div class="tv-act-edit" data-act-id="{{ r.id }}" hidden>
+        {% if is_trade %}
         <label class="tv-overline">{{ t.qa_price if t.qa_price else 'Price' }}</label>
         <input type="number" step="any" class="tv-input mono" value="{{ r.price }}" data-price-input>
         <button class="tv-btn tv-btn-primary tv-btn-sm" data-price-save>{{ tv_icon('check', 14) }} {{ t.btn_save if t.btn_save else 'Save' }}</button>
+        {% endif %}
         <button class="tv-btn tv-btn-secondary tv-btn-sm" data-act-delete style="color:var(--negative);">{{ tv_icon('trash-2', 14) }} {{ t.btn_delete if t.btn_delete else 'Delete' }}</button>
         <span class="tv-act-edit-error" hidden></span>
       </div>

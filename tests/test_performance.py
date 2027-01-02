@@ -42,17 +42,60 @@ def test_trades_at_market_price_do_not_change_gain(hid):
     add_sell('S.TA', hid, '2026-03-04', 15, 100)
     _snap(hid, '2026-03-04', 5, 100)
     perf = performance_series()
-    assert [r['invested'] for r in perf] == [1000, 2000, 500]
+    assert [r['capital'] for r in perf] == [1000, 2000, 500]
     assert [r['gain'] for r in perf] == [0, 0, 0]
     assert [r['twr'] for r in perf] == [1, 1, 1]
 
 
-def test_deposits_and_withdrawals_do_not_move_anything(hid):
+def test_deposits_and_withdrawals_move_only_net_invested(hid):
     _history(hid, {'2026-03-02': 100, '2026-03-03': 110})
     before = performance_series()
+    add_deposit('2026-03-01', 5000)
     add_deposit('2026-03-03', 99999)
     add_withdrawal('2026-03-03', 5)
-    assert performance_series() == before
+    after = performance_series()
+    assert [r.pop('invested') for r in after] == [5000, 104994]
+    for r in before:
+        r.pop('invested')
+    assert after == before
+
+
+def test_sales_and_dividends_do_not_lower_net_invested(hid):
+    add_deposit('2026-03-01', 1500)
+    add_buy('S.TA', hid, '2026-03-02', 10, 100)
+    _snap(hid, '2026-03-02', 10, 100)
+    add_sell('S.TA', hid, '2026-03-03', 5, 120)
+    _snap(hid, '2026-03-03', 5, 120)
+    add_dividend('2026-03-04', 40, holding_id=hid, tax=10)
+    _snap(hid, '2026-03-04', 5, 120)
+    perf = performance_series()
+    assert [r['invested'] for r in perf] == [1500, 1500, 1500]
+    assert [r['gain'] for r in perf] == [0, 200, 230]
+    assert gain_pct(perf[-1]) == pytest.approx(230 / 1500 * 100)
+
+
+def test_net_invested_without_recorded_deposits(hid):
+    """Only trades on record: a sale and a purchase paid for by it leave the figure alone."""
+    add_buy('S.TA', hid, '2026-03-02', 10, 100)
+    _snap(hid, '2026-03-02', 10, 100)
+    add_sell('S.TA', hid, '2026-03-03', 5, 100)
+    _snap(hid, '2026-03-03', 5, 100)
+    add_buy('S.TA', hid, '2026-03-04', 5, 100)
+    _snap(hid, '2026-03-04', 10, 100)
+    add_buy('S.TA', hid, '2026-03-05', 3, 100)
+    _snap(hid, '2026-03-05', 13, 100)
+    assert [r['invested'] for r in performance_series()] == [1000, 1000, 1000, 1300]
+
+
+def test_deposit_after_the_latest_snapshot_shows_in_the_current_total(hid):
+    from app.analytics.portfolio_analytics import get_portfolio_value
+    from app.analytics.monthly_summary import get_transaction_summary
+    add_deposit('2026-03-01', 1000)
+    _history(hid, {'2026-03-02': 100})
+    add_deposit('2026-03-09', 500)
+    add_withdrawal('2026-03-10', 200)
+    assert get_portfolio_value()['net_invested'] == 1300
+    assert get_transaction_summary()['net_invested'] == 1300
 
 
 def test_costs_and_dividends_count(hid):
@@ -61,7 +104,7 @@ def test_costs_and_dividends_count(hid):
     add_dividend('2026-03-03', 40, holding_id=hid, tax=10)
     _snap(hid, '2026-03-03', 10, 100)
     perf = performance_series()
-    assert [r['invested'] for r in perf] == [1005, 975]
+    assert [r['capital'] for r in perf] == [1005, 975]
     assert perf[-1]['gain'] == 25            # +30 net dividend − 5 commission
 
 
@@ -71,8 +114,9 @@ def test_selling_with_profit_keeps_the_profit(hid):
     _snap(hid, '2026-03-04', 0, 150)
     last = performance_series()[-1]
     assert last['value'] == 0 and last['gain'] == 500
-    assert last['invested'] == -500          # more came back than went in …
-    assert gain_pct(last) == pytest.approx(50)   # … so the % falls back to the TWR
+    assert last['capital'] == -500           # more came back than went in …
+    assert last['invested'] == 1000          # … but nothing was withdrawn
+    assert gain_pct(last) == pytest.approx(50)
 
 
 def test_time_weighted_return_ignores_added_money(hid):
@@ -97,7 +141,7 @@ def test_backdated_trade_does_not_fake_a_loss(hid):
 def test_opening_position_without_a_buy_enters_at_cost(hid):
     _snap(hid, '2026-03-02', 10, 120, cost=1000)
     perf = performance_series()
-    assert perf[0]['invested'] == 1000 and perf[0]['gain'] == 200
+    assert perf[0]['invested'] == perf[0]['capital'] == 1000 and perf[0]['gain'] == 200
 
 
 def test_snapshot_with_nan_value_is_skipped(hid):
@@ -191,3 +235,26 @@ def test_company_info_of_another_company_is_ignored(hid, monkeypatch):
     ts.ensure_yfinance_info_cached(get_holding(hid))
     stored = get_yfinance_cache(hid)
     assert stored['description'] == 'right' and 'description_he' not in stored
+
+
+def test_deleting_a_withdrawal_from_activity_restores_net_invested(hid, monkeypatch):
+    import server
+    from app.transactions import list_transactions
+    monkeypatch.delenv('TOTP_SECRET', raising=False)
+    monkeypatch.delenv('ADMIN_PASSWORD', raising=False)
+    monkeypatch.setitem(server.app.config, 'WTF_CSRF_ENABLED', False)
+    add_deposit('2026-03-01', 1000)
+    _history(hid, {'2026-03-02': 100, '2026-03-03': 100})
+    add_withdrawal('2026-03-03', 200)
+    assert performance_series()[-1]['invested'] == 800
+    trades = [t for t in list_transactions() if t['type'] == 'buy']
+    wid = list_transactions(type_='withdrawal')[0].doc_id
+
+    client = server.app.test_client()
+    page = client.get('/activity').get_data(as_text=True)
+    assert f'data-act-id="{wid}"' in page
+    assert page.count('data-price-input>') == 1          # only the trade has a price to edit
+    assert client.post(f'/api/transactions/{wid}/delete').get_json() == {'success': True}
+    assert performance_series()[-1]['invested'] == 1000
+    assert [t for t in list_transactions() if t['type'] == 'buy'] == trades
+    assert client.post(f'/api/transactions/{wid}/delete').status_code == 404

@@ -10,8 +10,8 @@ from app.utils.data_enrichment import enrich_position_with_holding
 def get_portfolio_value():
     """Get current portfolio value and key metrics (securities only — cash is not tracked).
 
-    ``total_cost`` is the net money put into securities and ``unrealized_pnl`` the total
-    return on it (open and realized), both from the canonical performance series.
+    ``net_invested`` is deposits − withdrawals and ``unrealized_pnl`` the total gain (open
+    and realized), both as defined in ``app.analytics.series``.
     """
     from app.analytics.series import performance_series, gain_pct, daily_changes
 
@@ -28,10 +28,14 @@ def get_portfolio_value():
     perf = performance_series()
     latest = perf[-1] if perf else {
         'date': snap['date'], 'value': 0, 'invested': 0, 'gain': 0, 'twr': 1.0}
+    deposits = get_total_deposits()
+    if deposits:
+        # Current total, including a deposit made after the latest snapshot.
+        latest = {**latest, 'invested': round(deposits - get_total_withdrawals(), 2)}
     return {
         'date': snap['date'],
         'total_value': latest['value'],
-        'total_cost': latest['invested'],
+        'net_invested': latest['invested'],
         'unrealized_pnl': latest['gain'],
         'unrealized_pnl_pct': gain_pct(latest),
         'daily_pnl': daily_changes(start_date=latest['date']).get(latest['date'], {}).get('daily_pnl', 0),
@@ -114,7 +118,7 @@ def get_overview(lang='he'):
     dc = daily_changes().get(pv['date'], {})
     daily_pct = round(dc.get('change_pct', 0), 2)
 
-    # Value chart: market value vs money invested in securities, marking deposit days.
+    # Value chart: market value vs net invested (deposits − withdrawals), marking deposit days.
     perf = performance_series()
     deposit_dates = _deposit_snapshot_dates([r['date'] for r in perf])
     series = [{'date': r['date'], 'value': r['value'], 'invested': r['invested'],

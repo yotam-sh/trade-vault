@@ -1088,7 +1088,7 @@ def _value_series():
     from app.analytics.series import performance_series, daily_changes
     changes = daily_changes()
     return [{'date': r['date'], 'total_market_value': r['value'], 'net_invested': r['invested'],
-             'total_daily_pnl': changes.get(r['date'], {}).get('daily_pnl', 0)}
+             'twr': r['twr'], 'total_daily_pnl': changes.get(r['date'], {}).get('daily_pnl', 0)}
             for r in performance_series()]
 
 
@@ -1375,13 +1375,17 @@ def update_transaction_price_route(doc_id):
 
 @app.route('/api/transactions/<int:doc_id>/delete', methods=['POST'])
 def delete_transaction_route(doc_id):
-    """Delete a transaction (and its linked tax lot if it was an interpolated buy)."""
+    """Delete a trade, deposit or withdrawal (and the tax lot of an interpolated buy)."""
+    from app.connection import TRANSACTIONS, get_table
+    from app.recompute import recompute_after_trade_change, recompute_cashflows
     from app.transactions import delete_transaction
-    ok = delete_transaction(doc_id)
-    if not ok:
+    txn = get_table(TRANSACTIONS).get(doc_id=doc_id)
+    if not txn or not delete_transaction(doc_id):
         return jsonify({'error': 'transaction not found'}), 404
-    from app.recompute import recompute_after_trade_change
-    recompute_after_trade_change()  # rebuild lots/P&L after the delete
+    if txn.get('type') in ('deposit', 'withdrawal'):
+        recompute_cashflows()
+    else:
+        recompute_after_trade_change()  # rebuild lots/P&L after the delete
     return jsonify({'success': True})
 
 
@@ -1578,6 +1582,40 @@ def api_holdings_lookup():
     return jsonify(items)
 
 
+def _can_add_securities():
+    """Quick-Add can add new securities by Yahoo symbol, except in an ILS portfolio: Yahoo
+    quotes TASE prices in agorot, and those securities come from the IBI files."""
+    from app import portfolios
+    from app.connection import current_portfolio_id
+    from app.currency import is_agorot
+    return not is_agorot(portfolios.get_currency(current_portfolio_id() or portfolios.default_id()))
+
+
+@app.route('/api/quick-add/search')
+def api_quick_add_search():
+    """Yahoo Finance matches for a security the portfolio doesn't hold yet."""
+    from app.manual_portfolio import search_securities
+    q = request.args.get('q', '').strip()
+    return jsonify(search_securities(q) if q and _can_add_securities() else [])
+
+
+def _quick_add_security(data, lang):
+    """Holding id for a Quick-Add buy of a new symbol. Raises ValueError with a user message."""
+    from app import portfolios
+    from app.connection import current_portfolio_id
+    from app.manual_portfolio import add_security
+    symbol = str(data.get('symbol') or '').strip().upper()
+    if not symbol or not _can_add_securities():
+        raise ValueError(_t('qa_pick_symbol', lang))
+    currency = portfolios.get_currency(current_portfolio_id() or portfolios.default_id())
+    try:
+        return add_security(symbol, str(data.get('name') or ''), currency)
+    except LookupError:
+        raise ValueError(_t('qa_symbol_not_found', lang, symbol=symbol))
+    except ValueError as e:
+        raise ValueError(_t('qa_wrong_currency', lang, symbol=symbol, traded=e, currency=currency))
+
+
 @app.route('/api/quick-add', methods=['POST'])
 def api_quick_add():
     """Record a buy/sell/deposit/withdrawal from the Quick-Add drawer. Returns JSON."""
@@ -1593,10 +1631,19 @@ def api_quick_add():
         if kind in ('buy', 'sell'):
             from app.manual_portfolio import record_trade
             from app.snapshots import materialize_position_in_snapshot
-            hid = int(data.get('holding_id'))
-            shares = float(data.get('shares'))
-            price = float(data.get('price'))
-            commission = float(data.get('commission') or 0)
+            try:
+                shares, price = float(data.get('shares')), float(data.get('price'))
+                commission = float(data.get('commission') or 0)
+            except (TypeError, ValueError):
+                raise ValueError(_t('position_add_need_trade', lang))
+            if not all(math.isfinite(n) for n in (shares, price, commission)) or shares <= 0 or price <= 0:
+                raise ValueError(_t('position_add_need_trade', lang))
+            if data.get('holding_id'):
+                hid = int(data['holding_id'])
+            elif kind == 'buy':
+                hid = _quick_add_security(data, lang)
+            else:
+                raise ValueError(_t('qa_pick_symbol', lang))
             record_trade(hid, kind, date_str, shares, price, commission=commission)
             materialize_position_in_snapshot(hid, price)
             flush_db()

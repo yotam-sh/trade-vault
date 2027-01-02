@@ -19,8 +19,7 @@ def _count_trading_days(year, month):
 def _compute_monthly_summaries():
     """Compute monthly summaries on-the-fly from the canonical performance series.
 
-    ``cost_change_*`` is the total return on the money invested in securities up to
-    month-end; ``monthly_standalone_pct`` is that month's own (time-weighted) return.
+    ``cost_change_*`` is the total gain up to month-end, its % over net invested; ``monthly_standalone_pct`` is that month's own (time-weighted) return.
     Months with incomplete trading-day coverage are flagged.
     """
     from app.analytics.series import performance_series, gain_pct, monthly_returns
@@ -141,7 +140,7 @@ def get_transaction_summary():
         'total_deposits': total_deposits,
         'total_withdrawals': total_withdrawals,
         'total_dividends': get_total_dividends(),
-        'net_invested': portfolio.get('total_cost', 0),
+        'net_invested': portfolio.get('net_invested', 0),
         'cost_change_ils': portfolio.get('unrealized_pnl', 0),
         'cost_change_pct': portfolio.get('unrealized_pnl_pct', 0) / 100,
     }
